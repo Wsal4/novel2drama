@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Novel2Drama · 小说改AI短剧漫剧工作台</title>
+<style>
+  :root {
+    --bg: #0f1117; --panel: #171a23; --panel2: #1e2230; --line: #2a2f3f;
+    --txt: #e6e9f2; --dim: #8b92a5; --accent: #6c8cff; --accent2: #4ade80;
+    --warn: #fbbf24; --err: #f87171;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--txt); font: 14px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif; }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 12px 20px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 10; }
+  header h1 { font-size: 17px; font-weight: 700; letter-spacing: .5px; }
+  header h1 span { color: var(--accent); }
+  .cfg { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .cfg input { background: var(--panel2); border: 1px solid var(--line); color: var(--txt); border-radius: 6px; padding: 6px 10px; font-size: 12px; width: 210px; }
+  .cfg input.api-key { width: 250px; }
+  .cfg input.model { width: 130px; }
+  .main { display: grid; grid-template-columns: 320px 220px 1fr; gap: 12px; padding: 14px; height: calc(100vh - 120px); min-height: 500px; }
+  .col { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; }
+  .col-title { padding: 10px 14px; font-weight: 600; font-size: 13px; color: var(--dim); border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; }
+  .col-body { padding: 12px; flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+  textarea#novel { flex: 1; min-height: 200px; background: var(--panel2); border: 1px solid var(--line); color: var(--txt); border-radius: 8px; padding: 12px; resize: none; font: 13px/1.7 inherit; }
+  .params label { display: block; font-size: 12px; color: var(--dim); margin-bottom: 3px; }
+  .params input { width: 100%; background: var(--panel2); border: 1px solid var(--line); color: var(--txt); border-radius: 6px; padding: 7px 10px; font-size: 13px; }
+  .btn { border: none; border-radius: 8px; padding: 9px 12px; font-size: 13px; cursor: pointer; font-weight: 600; transition: .15s; }
+  .btn-primary { background: var(--accent); color: #fff; }
+  .btn-primary:hover { filter: brightness(1.1); }
+  .btn-ghost { background: var(--panel2); color: var(--txt); border: 1px solid var(--line); }
+  .btn-ghost:hover { border-color: var(--accent); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
+  .stage-card { border: 1px solid var(--line); border-radius: 8px; padding: 12px; background: var(--panel2); display: flex; flex-direction: column; gap: 6px; }
+  .stage-head { display: flex; align-items: center; justify-content: space-between; }
+  .stage-no { width: 22px; height: 22px; border-radius: 50%; background: var(--panel); border: 1px solid var(--line); color: var(--dim); display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 700; margin-right: 8px; }
+  .stage-card.done .stage-no { background: var(--accent2); border-color: var(--accent2); color: #0f1117; }
+  .stage-card.loading .stage-no { background: var(--warn); border-color: var(--warn); color: #0f1117; }
+  .stage-card.error .stage-no { background: var(--err); border-color: var(--err); color: #fff; }
+  .stage-title { font-weight: 600; font-size: 13px; }
+  .stage-desc { font-size: 11px; color: var(--dim); }
+  .stage-actions { display: flex; gap: 6px; margin-top: 4px; }
+  .stage-actions .btn { padding: 5px 10px; font-size: 12px; }
+  .result { flex: 1; overflow: auto; padding: 14px; }
+  .result h1, .result h2, .result h3 { margin: 12px 0 6px; }
+  .result h2 { color: var(--accent); border-bottom: 1px solid var(--line); padding-bottom: 4px; }
+  .result p { margin: 6px 0; }
+  .result ul, .result ol { margin: 6px 0 6px 20px; }
+  .result pre { background: #0b0d13; border: 1px solid var(--line); border-radius: 6px; padding: 10px; overflow: auto; }
+  .result table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 12px; }
+  .result th, .result td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+  .result th { background: var(--panel2); color: var(--accent); white-space: nowrap; }
+  .result td[contenteditable="true"]:hover { background: #232838; }
+  .result td[contenteditable="true"]:focus { outline: 1px solid var(--accent); background: #232838; }
+  .empty { color: var(--dim); text-align: center; margin-top: 60px; font-size: 13px; }
+  .footer-bar { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); }
+  .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 18px; font-size: 13px; z-index: 99; box-shadow: 0 8px 24px rgba(0,0,0,.4); }
+  @media (max-width: 1000px) { .main { grid-template-columns: 1fr; height: auto; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Novel<span>2</span>Drama <small style="color:var(--dim);font-weight:400">小说 → AI 短剧/漫剧剧本工作台</small></h1>
+  <div class="cfg">
+    <input class="api-key" id="apiKey" placeholder="API Key（必填）" type="password">
+    <input id="baseUrl" placeholder="Base URL" value="https://api.deepseek.com/v1">
+    <input class="model" id="model" placeholder="模型" value="deepseek-chat">
+  </div>
+</header>
+
+<div class="main">
+  <!-- 左：输入 -->
+  <div class="col">
+    <div class="col-title">① 小说输入 <button class="btn btn-ghost" id="loadSample" style="padding:3px 8px;font-size:11px">载入示例</button></div>
+    <div class="col-body">
+      <textarea id="novel" placeholder="粘贴小说原文…（支持任意长度，建议单集范围 3000-8000 字）"></textarea>
+      <div class="params">
+        <label>单集时长（分钟）</label>
+        <input id="tikDuration" type="number" value="3" min="1" max="10">
+        <label>场景数量上限</label>
+        <input id="sceneLimit" type="number" value="5" min="1" max="10">
+        <label>第1集标题</label>
+        <input id="episodeTitle" value="命运的齿轮">
+        <label>风格前缀（阶段4提示词统一开头）</label>
+        <input id="stylePrefix" value="电影级质感，8K，超高细节">
+      </div>
+      <button class="btn btn-primary" id="runAll" style="width:100%">一键生成全部（四阶段）</button>
+    </div>
+  </div>
+
+  <!-- 中：流水线 -->
+  <div class="col">
+    <div class="col-title">② 四阶段流水线</div>
+    <div class="col-body" id="pipeline">
+      <div class="stage-card" data-stage="1">
+        <div class="stage-head"><div><span class="stage-no">1</span><span class="stage-title">拆解</span></div></div>
+        <div class="stage-desc">提取人设/场景/冲突/情绪四要素</div>
+        <div class="stage-actions"><button class="btn btn-ghost" data-act="gen">生成</button><button class="btn btn-ghost" data-act="view">查看</button></div>
+      </div>
+      <div class="stage-card" data-stage="2">
+        <div class="stage-head"><div><span class="stage-no">2</span><span class="stage-title">剧本</span></div></div>
+        <div class="stage-desc">黄金3秒钩子 · 每30秒一冲突 · 结尾悬念</div>
+        <div class="stage-actions"><button class="btn btn-ghost" data-act="gen">生成</button><button class="btn btn-ghost" data-act="view">查看</button></div>
+      </div>
+      <div class="stage-card" data-stage="3">
+        <div class="stage-head"><div><span class="stage-no">3</span><span class="stage-title">分镜</span></div></div>
+        <div class="stage-desc">每镜3-8秒 · 特写≥40% · 可编辑表格</div>
+        <div class="stage-actions"><button class="btn btn-ghost" data-act="gen">生成</button><button class="btn btn-ghost" data-act="view">查看</button></div>
+      </div>
+      <div class="stage-card" data-stage="4">
+        <div class="stage-head"><div><span class="stage-no">4</span><span class="stage-title">提示词包</span></div></div>
+        <div class="stage-desc">生图/图生视频提示词 · 风格统一</div>
+        <div class="stage-actions"><button class="btn btn-ghost" data-act="gen">生成</button><button class="btn btn-ghost" data-act="view">查看</button></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 右：结果 -->
+  <div class="col">
+    <div class="col-title">③ 结果与编辑 <span id="stageTag" style="color:var(--dim);font-weight:400;font-size:12px"></span></div>
+    <div class="result" id="result"><div class="empty">生成结果将在这里展示<br>分镜表可直接点击单元格编辑</div></div>
+    <div class="footer-bar">
+      <button class="btn btn-ghost" id="exportMd">导出 Markdown</button>
+      <button class="btn btn-ghost" id="exportJson">导出 JSON</button>
+      <button class="btn btn-ghost" id="exportAll">导出全部文档</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const stageNames = {1:'拆解', 2:'剧本', 3:'分镜', 4:'提示词包'};
+const stages = {1:'', 2:'', 3:'', 4:''};
+let currentView = 0;
+
+const els = {
+  apiKey: $('#apiKey'), baseUrl: $('#baseUrl'), model: $('#model'),
+  novel: $('#novel'), tikDuration: $('#tikDuration'), sceneLimit: $('#sceneLimit'),
+  episodeTitle: $('#episodeTitle'), stylePrefix: $('#stylePrefix'),
+  result: $('#result'), stageTag: $('#stageTag'), pipeline: $('#pipeline')
+};
+
+// 配置持久化
+['apiKey','baseUrl','model','tikDuration','sceneLimit','episodeTitle','stylePrefix'].forEach(id => {
+  const v = localStorage.getItem('n2d_' + id);
+  if (v !== null && $('#' + id)) $('#' + id).value = v;
+  $('#' + id).addEventListener('change', () => localStorage.setItem('n2d_' + id, $('#' + id).value));
+});
+
+function getApi() {
+  return {
+    base_url: els.baseUrl.value.trim() || 'https://api.deepseek.com/v1',
+    api_key: els.apiKey.value.trim(),
+    model: els.model.value.trim() || 'deepseek-chat'
+  };
+}
+
+function setCard(stage, cls) {
+  const card = els.pipeline.querySelector(`[data-stage="${stage}"]`);
+  card.classList.remove('done','loading','error');
+  if (cls) card.classList.add(cls);
+}
+
+// ---- Markdown 渲染 ----
+function escapeHtml(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+function renderMd(md, editable) {
+  const lines = md.split('\n');
+  let html = '', i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    const t = line.trim();
+    if (t.startsWith('```')) {
+      const buf = [];
+      i++;
+      while (i < lines.length && !lines[i].trim().startsWith('```')) { buf.push(lines[i]); i++; }
+      i++;
+      html += '<pre>' + escapeHtml(buf.join('\n')) + '</pre>';
+      continue;
+    }
+    if (t.startsWith('|') && t.endsWith('|')) {
+      const rows = [];
+      while (i < lines.length && lines[i].trim().startsWith('|') && lines[i].trim().endsWith('|')) {
+        rows.push(lines[i].trim().replace(/^\||\|$/g,'').split('|').map(c => c.trim()));
+        i++;
+      }
+      // 过滤分隔行
+      const bodyRows = rows.filter(r => !(r.length && r.every(c => /^:?-{3,}:?$/.test(c))));
+      if (bodyRows.length) {
+        const head = bodyRows[0];
+        html += '<table><thead><tr>' + head.map(c => '<th>' + escapeHtml(c) + '</th>').join('') + '</tr></thead><tbody>';
+        for (let r = 1; r < bodyRows.length; r++) {
+          const cells = bodyRows[r];
+          while (cells.length < head.length) cells.push('');
+          html += '<tr>' + cells.map(c => `<td contenteditable="${editable}" data-orig="${escapeHtml(c)}">` + escapeHtml(c) + '</td>').join('') + '</tr>';
+        }
+        html += '</tbody></table>';
+      }
+      continue;
+    }
+    if (t.startsWith('### ')) { html += '<h3>' + escapeHtml(t.slice(4)) + '</h3>'; i++; continue; }
+    if (t.startsWith('## ')) { html += '<h2>' + escapeHtml(t.slice(3)) + '</h2>'; i++; continue; }
+    if (t.startsWith('# ')) { html += '<h1>' + escapeHtml(t.slice(2)) + '</h1>'; i++; continue; }
+    if (/^[-*] /.test(t)) {
+      const buf = [];
+      while (i < lines.length && /^[-*] /.test(lines[i].trim())) { buf.push(lines[i].trim().slice(2)); i++; }
+      html += '<ul>' + buf.map(x => '<li>' + escapeHtml(x) + '</li>').join('') + '</ul>';
+      continue;
+    }
+    if (/^\d+[.、] /.test(t)) {
+      const buf = [];
+      while (i < lines.length && /^\d+[.、] /.test(lines[i].trim())) { buf.push(lines[i].trim().replace(/^\d+[.、] /,'')); i++; }
+      html += '<ol>' + buf.map(x => '<li>' + escapeHtml(x) + '</li>').join('') + '</ol>';
+      continue;
+    }
+    if (t === '') { i++; continue; }
+    html += '<p>' + escapeHtml(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/\*(.+?)\*/g, '<i>$1</i>') + '</p>';
+    i++;
+  }
+  return html;
+}
+
+// ---- 从可编辑表格重建 Markdown ----
+function rebuildMdFromDom(stage, original) {
+  const container = document.getElementById('result');
+  const tables = container.querySelectorAll('table');
+  if (!tables.length) return original;
+  const parts = [];
+  // 简化：仅当当前视图为该阶段且有表格时，用 DOM 表格替换原 md 中的表格块
+  const lines = original.split('\n');
+  let i = 0, ti = 0, out = [];
+  while (i < lines.length) {
+    const t = lines[i].trim();
+    if (t.startsWith('|') && t.endsWith('|')) {
+      const buf = [];
+      while (i < lines.length && lines[i].trim().startsWith('|') && lines[i].trim().endsWith('|')) { buf.push(lines[i]); i++; }
+      if (ti < tables.length) {
+        const table = tables[ti++];
+        const rows = Array.from(table.querySelectorAll('tr')).map(tr =>
+          '| ' + Array.from(tr.querySelectorAll('th,td')).map(c => c.innerText.trim().replace(/\n/g,' ')).join(' | ') + ' |'
+        );
+        out.push(rows.join('\n'));
+      } else { out.push(buf.join('\n')); }
+    } else { out.push(lines[i]); i++; }
+  }
+  return out.join('\n');
+}
+
+function showToast(msg) {
+  const t = document.createElement('div');
+  t.className = 'toast'; t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 2600);
+}
+
+function viewStage(n) {
+  currentView = n;
+  if (!stages[n]) { els.result.innerHTML = '<div class="empty">该阶段尚未生成</div>'; els.stageTag.textContent = ''; return; }
+  els.stageTag.textContent = '当前：' + stageNames[n];
+  els.result.innerHTML = renderMd(stages[n], n === 3 || n === 4);
+}
+
+async function generateStage(n) {
+  if (n > 1 && !stages[n-1]) { showToast('请先生成阶段 ' + (n-1) + '（' + stageNames[n-1] + '）'); return false; }
+  if (!els.apiKey.value.trim()) { showToast('请先填写 API Key'); return false; }
+  if (!els.novel.value.trim() && n === 1) { showToast('请先粘贴小说原文'); return false; }
+  setCard(n, 'loading');
+  const payload = {
+    stage: String(n),
+    novel_text: els.novel.value.trim(),
+    tik_duration: +els.tikDuration.value || 3,
+    scene_limit: +els.sceneLimit.value || 5,
+    episode_title: els.episodeTitle.value.trim() || '命运的齿轮',
+    style_prefix: els.stylePrefix.value.trim() || '电影级质感，8K，超高细节',
+    context: n > 1 ? stages[n-1] : '',
+    api: getApi()
+  };
+  try {
+    const resp = await fetch('/api/generate', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || '生成失败');
+    stages[n] = data.content;
+    setCard(n, 'done');
+    viewStage(n);
+    showToast(stageNames[n] + '生成完成');
+    return true;
+  } catch (e) {
+    setCard(n, 'error');
+    showToast(stageNames[n] + '失败：' + e.message);
+    return false;
+  }
+}
+
+async function runAll() {
+  for (let n = 1; n <= 4; n++) {
+    const ok = await generateStage(n);
+    if (!ok) return;
+  }
+  showToast('四阶段全部完成，可导出文档');
+}
+
+// ---- 事件绑定 ----
+els.pipeline.addEventListener('click', async e => {
+  const btn = e.target.closest('button[data-act]');
+  if (!btn) return;
+  const stage = +btn.closest('.stage-card').dataset.stage;
+  if (btn.dataset.act === 'gen') await generateStage(stage);
+  else viewStage(stage);
+});
+$('#runAll').addEventListener('click', runAll);
+
+function exportText(name, content) {
+  const blob = new Blob(['\ufeff' + content], {type: 'text/plain;charset=utf-8'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+$('#exportMd').addEventListener('click', () => {
+  if (currentView && stages[currentView]) {
+    const content = rebuildMdFromDom(currentView, stages[currentView]);
+    exportText('阶段' + currentView + '_' + stageNames[currentView] + '.md', content);
+  } else showToast('请先查看一个已生成阶段');
+});
+$('#exportJson').addEventListener('click', () => {
+  const has = Object.values(stages).some(Boolean);
+  if (!has) { showToast('还没有任何生成结果'); return; }
+  exportText('novel2drama_result.json', JSON.stringify(stages, null, 2));
+});
+$('#exportAll').addEventListener('click', () => {
+  const has = Object.values(stages).some(Boolean);
+  if (!has) { showToast('还没有任何生成结果'); return; }
+  const title = els.episodeTitle.value.trim() || '未命名';
+  let doc = '# Novel2Drama 创作文档\n\n## 项目：' + title + '\n\n---\n';
+  for (let n = 1; n <= 4; n++) {
+    doc += '\n\n# 阶段' + n + '：' + stageNames[n] + '\n\n' + (stages[n] || '_未生成_') + '\n\n---\n';
+  }
+  exportText('Novel2Drama_' + title + '_全流程.md', doc);
+});
+
+// 示例文本
+$('#loadSample').addEventListener('click', () => {
+  els.novel.value = `深夜十一点，苏晚拖着行李箱站在顾家别墅门口，暴雨浇透了她单薄的连衣裙。
+
+门开了，顾母居高临下地打量她："你就是那个乡下丫头？彩礼二十万，一分都不能少。"
+
+苏晚攥紧衣角："我会还的，三年之内。"
+
+"三年？"顾母冷笑，"你爸欠的债，可等不了三年。"
+
+手机震动，一条陌生短信：想救你父亲，明晚八点，城东码头，一个人来。
+
+苏晚盯着屏幕，指尖发白。她不知道，发信人正是三年前被她亲手送进监狱的顾家长子——顾言深。`;
+});
+</script>
+</body>
+</html>
