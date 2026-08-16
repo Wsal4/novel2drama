@@ -70,6 +70,26 @@ STAGE_4_PROMPTS = """你是 AI 视频提示词工程师。为每个分镜生成�
 {storyboard_text}"""
 
 
+SCORE_PROMPT = """你是资深短剧制片人兼编剧导师，为以下剧本专业评分。满分 100 分，按 8 个维度逐一评分，输出 Markdown 表格：
+
+| 维度 | 得分(0-100) | 评语 | 改进建议 |
+
+维度：
+1. 开场钩子：黄金 3 秒是否抓人
+2. 叙事节奏：每 30 秒是否有新信息点/冲突升级
+3. 冲突设计：冲突强度与递进
+4. 结尾悬念：是否勾引下一集
+5. 台词质量：每句 ≤15 字、口语化、有张力
+6. 可视觉化：心理描写是否转为动作/画外音
+7. 人设一致性：人物动机与行为是否统一
+8. 爆款潜力：对标抖音/红果短剧爆款标准
+
+表格之后另起一段给出：**总分：XX/100**、一句话总结、TOP3 改进优先级（编号列表）。评语必须具体，不得空泛。
+
+剧本内容：
+{script}"""
+
+
 def build_prompt(stage, payload):
     """根据阶段与前端传入参数构造 user prompt"""
     stage = str(stage)
@@ -90,3 +110,8 @@ def build_prompt(stage, payload):
             storyboard_text=payload.get("context", ""),
         )
     raise ValueError("unknown stage: %s" % stage)
+
+
+def build_score_prompt(payload):
+    """构造剧本评分 prompt"""
+    return SCORE_PROMPT.format(script=payload.get("script", ""))
