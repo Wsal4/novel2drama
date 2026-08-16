@@ -8,16 +8,18 @@ import zipfile
 import xml.etree.ElementTree as ET
 
 MAX_FILES = 10              # 单次上传文件数上限
-CHUNK_CHARS = 8000          # 单次送 LLM 的文本上限
+CHUNK_CHARS = 30000         # 单次送 LLM 的文本上限（合并相邻章节成大块，减少调用次数）
 DOCX_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 
-# 章节标题识别：第X章/回/节/卷/篇/集、序章、楔子、尾声、番外、Chapter N 等
+# 章节标题识别：第X章/回/节/卷/篇/集、序章、楔子、尾声、番外、Chapter N 等。
+# 标题后只允许跟分隔符（空格/冒号/顿号/中点/连字符/下划线）再接标题文本；
+# 若紧跟逗号、句号、感叹号、问号等正文标点，视为正文句子而非章节标题。
 CHAPTER_RE = re.compile(
     r"^\s*(?P<title>"
     r"第\s*[0-9零一二三四五六七八九十百千万]+\s*[章回节卷篇集部]"
     r"|序章|楔子|引子|尾声|终章|后记|番外"
     r"|Chapter\s*\d+|CHAPTER\s*\d+"
-    r")[\s:：、.。]*",
+    r")(?P<rest>[\s:：、·\-—_][^，。！？!?]*)?\s*$",
     re.IGNORECASE,
 )
 
@@ -79,28 +81,72 @@ def detect_chapters(text):
     return chapters
 
 
+def count_text(text):
+    """字数统计（用户口径）：章节标题行不计入、换行空格不计入。
+    返回 (char_count, hanzi_count)：char_count 为去空白后的字符总数，hanzi_count 为纯汉字数。"""
+    hanzi_re = re.compile(r"[\u4e00-\u9fff]")
+    char_count = 0
+    hanzi_count = 0
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if len(stripped) <= 40 and CHAPTER_RE.match(stripped):
+            continue
+        compact = re.sub(r"\s+", "", line)
+        char_count += len(compact)
+        hanzi_count += len(hanzi_re.findall(compact))
+    return char_count, hanzi_count
+
+
 def chunk_text(text, max_chars=CHUNK_CHARS):
-    """超长文本自动切块：优先按章节，章节仍超长则按段落切分"""
+    """超长文本自动切块：优先按章节贪心合并（相邻小章合并成大块，减少 LLM 调用次数），
+    单章仍超长则按段落切分；文本不长于 max_chars 时整体返回。"""
     text = text.strip()
     if len(text) <= max_chars:
         return [text]
     chapters = detect_chapters(text)
-    chunks = []
     lines = text.splitlines()
+    chunks = []
+    # 无法识别章节时按段落切分
+    if len(chapters) == 1 and chapters[0][1] == "全文":
+        return _split_paragraphs(text, max_chars) or [text]
+
+    buf, buf_len = [], 0
+    def flush():
+        nonlocal buf, buf_len
+        if buf:
+            chunks.append("\n".join(buf))
+            buf, buf_len = [], 0
     for _, title, start, end in chapters:
         content = "\n".join(lines[start:end + 1]).strip()
         if not content:
             continue
         if len(content) <= max_chars:
-            chunks.append(content)
-            continue
-        para_buf, para_len = [], 0
-        for para in content.splitlines():
-            if para_len + len(para) > max_chars and para_buf:
-                chunks.append("\n".join(para_buf))
-                para_buf, para_len = [], 0
-            para_buf.append(para)
-            para_len += len(para) + 1
-        if para_buf:
-            chunks.append("\n".join(para_buf))
+            if buf_len + len(content) + 1 <= max_chars:
+                buf.append(content)
+                buf_len += len(content) + 1
+            else:
+                flush()
+                buf.append(content)
+                buf_len = len(content) + 1
+        else:
+            flush()
+            chunks.extend(_split_paragraphs(content, max_chars))
+    flush()
     return chunks or [text]
+
+
+def _split_paragraphs(content, max_chars):
+    """按段落切分超长内容（单章/整文超长时使用）"""
+    chunks = []
+    para_buf, para_len = [], 0
+    for para in content.splitlines():
+        if para_len + len(para) > max_chars and para_buf:
+            chunks.append("\n".join(para_buf))
+            para_buf, para_len = [], 0
+        para_buf.append(para)
+        para_len += len(para) + 1
+    if para_buf:
+        chunks.append("\n".join(para_buf))
+    return chunks

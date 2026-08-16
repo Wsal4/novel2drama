@@ -7,6 +7,7 @@
 """
 
 import base64
+import datetime
 import json
 import mimetypes
 import os
@@ -21,6 +22,8 @@ from sop import build_prompt, build_score_prompt
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
+DATA_DIR = os.path.join(BASE_DIR, "data")
+HISTORY_FILE = os.path.join(DATA_DIR, "history.json")
 PORT = int(os.environ.get("PORT", "8000"))
 
 MAX_CONTEXT = 12000  # 阶段2及以上上下文的截断上限（防止超长拆解结果溢出）
@@ -31,6 +34,64 @@ PROGRESS = {"running": False, "stage": None, "message": "", "percent": 0}
 
 def set_progress(stage=None, message="", percent=0, running=True):
     PROGRESS.update(stage=stage, message=message, percent=percent, running=running)
+
+
+# ---------- 生成记录持久化（历史） ----------
+def load_history():
+    if not os.path.isfile(HISTORY_FILE):
+        return []
+    try:
+        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, list) else []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def save_history(items):
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False, indent=2)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def history_meta(item):
+    """历史记录的列表视图（不含完整 stages 正文，节省流量）"""
+    stages = item.get("stages") or {}
+    return {
+        "key": item.get("key", ""),
+        "source_name": item.get("source_name", ""),
+        "char_count": item.get("char_count", 0),
+        "chapter_count": item.get("chapter_count", 0),
+        "created_at": item.get("created_at", ""),
+        "updated_at": item.get("updated_at", ""),
+        "has": {"stage%d" % i: bool(stages.get("stage%d" % i)) for i in range(1, 5)} | {"score": bool(stages.get("score"))},
+    }
+
+
+def upsert_history(items):
+    """按 key 覆盖式保存多条记录，返回最新列表视图（updated_at 倒序）"""
+    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    hist = load_history()
+    by_key = {h.get("key"): h for h in hist}
+    for it in items:
+        key = it.get("key", "")
+        if not key:
+            continue
+        old = by_key.get(key)
+        if not old:
+            old = {"key": key, "created_at": now}
+        old["source_name"] = it.get("source_name", key)
+        old["char_count"] = it.get("char_count", 0)
+        old["chapter_count"] = it.get("chapter_count", 0)
+        old["updated_at"] = now
+        old["stages"] = it.get("results") or {}
+        by_key[key] = old
+    hist = sorted(by_key.values(), key=lambda x: x.get("updated_at", ""), reverse=True)
+    save_history(hist)
+    return [history_meta(h) for h in hist]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -68,6 +129,8 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_file(os.path.join(STATIC_DIR, rel), ctype)
         elif path == "/api/progress":
             self._handle_progress()
+        elif path == "/api/history":
+            self._handle_history_list()
         else:
             self._send(404, json.dumps({"error": "not found"}))
 
@@ -83,6 +146,12 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_score()
         elif path == "/api/test-key":
             self._handle_test_key()
+        elif path == "/api/history/save":
+            self._handle_history_save()
+        elif path == "/api/history/load":
+            self._handle_history_load()
+        elif path == "/api/history/delete":
+            self._handle_history_delete()
         else:
             self._send(404, json.dumps({"error": "not found"}))
 
@@ -110,10 +179,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, json.dumps({"error": "文件解析失败 [%s]: %s" % (name, e)}, ensure_ascii=False))
                 return
             chapters = analyze.detect_chapters(text)
+            char_count, hanzi_count = analyze.count_text(text)
             items.append({
                 "name": name,
                 "text": text,
-                "char_count": len(text),
+                "char_count": char_count,
+                "hanzi_count": hanzi_count,
                 "chapter_count": len(chapters),
                 "chapters": [{"no": no, "title": title} for no, title, _, _ in chapters],
             })
@@ -135,8 +206,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, json.dumps({"error": "文本为空"}))
             return
         chapters = analyze.detect_chapters(text)
+        char_count, hanzi_count = analyze.count_text(text)
         self._send(200, json.dumps({
-            "char_count": len(text),
+            "char_count": char_count,
+            "hanzi_count": hanzi_count,
             "chapter_count": len(chapters),
             "chapters": [{"no": no, "title": title} for no, title, _, _ in chapters],
         }, ensure_ascii=False))
@@ -252,6 +325,55 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # noqa: BLE001
             set_progress(running=False)
             self._send(500, json.dumps({"error": "服务器错误: " + str(e)}, ensure_ascii=False))
+
+    # ---------- 生成记录（历史）持久化 ----------
+    def _handle_history_list(self):
+        hist = load_history()
+        self._send(200, json.dumps({"items": [history_meta(h) for h in hist]}, ensure_ascii=False))
+
+    def _handle_history_save(self):
+        try:
+            body = self._read_json()
+        except Exception as e:  # noqa: BLE001
+            self._send(400, json.dumps({"error": "bad request: " + str(e)}, ensure_ascii=False))
+            return
+        items = body.get("items") or []
+        metas = upsert_history(items)
+        self._send(200, json.dumps({"items": metas}, ensure_ascii=False))
+
+    def _handle_history_load(self):
+        try:
+            body = self._read_json()
+        except Exception as e:  # noqa: BLE001
+            self._send(400, json.dumps({"error": "bad request: " + str(e)}, ensure_ascii=False))
+            return
+        key = body.get("key", "")
+        item = next((h for h in load_history() if h.get("key") == key), None)
+        if not item:
+            self._send(200, json.dumps({"item": None}, ensure_ascii=False))
+            return
+        self._send(200, json.dumps({
+            "item": {
+                "key": item.get("key", ""),
+                "source_name": item.get("source_name", ""),
+                "char_count": item.get("char_count", 0),
+                "chapter_count": item.get("chapter_count", 0),
+                "created_at": item.get("created_at", ""),
+                "updated_at": item.get("updated_at", ""),
+                "stages": item.get("stages") or {},
+            }
+        }, ensure_ascii=False))
+
+    def _handle_history_delete(self):
+        try:
+            body = self._read_json()
+        except Exception as e:  # noqa: BLE001
+            self._send(400, json.dumps({"error": "bad request: " + str(e)}, ensure_ascii=False))
+            return
+        key = body.get("key", "")
+        hist = [h for h in load_history() if h.get("key") != key]
+        save_history(hist)
+        self._send(200, json.dumps({"items": [history_meta(h) for h in hist]}, ensure_ascii=False))
 
     # ---------- 查询生成进度 ----------
     def _handle_progress(self):

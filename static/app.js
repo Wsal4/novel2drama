@@ -219,10 +219,10 @@ $("btnAnalyzeText").addEventListener("click", async () => {
   if (!text) { toast("请先粘贴小说文本", true); return; }
   try {
     const r = await post("/api/analyze-text", { text });
-    S.files = [{ name: "text", text, char_count: r.char_count, chapter_count: r.chapter_count, chapters: r.chapters, order: 1 }];
+    S.files = [{ name: "text", text, char_count: r.char_count, hanzi_count: r.hanzi_count, chapter_count: r.chapter_count, chapters: r.chapters, order: 1 }];
     S.currentKey = "text";
     renderInfo();
-    toast(`解析完成：${r.char_count} 字，${r.chapter_count} 个章节`);
+    toast(`解析完成：${r.chapter_count}章 · ${fmtCount(r.char_count)}字符（汉字${fmtCount(r.hanzi_count)}）`);
   } catch (e) { toast(e, true); }
 });
 
@@ -262,6 +262,11 @@ function fmtSize(n) {
   if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
   return (n / 1048576).toFixed(1) + " MB";
 }
+function fmtCount(n) {
+  n = n || 0;
+  if (n < 10000) return String(n);
+  return (n / 10000).toFixed(1) + "万";
+}
 
 $("btnAnalyzeFiles").addEventListener("click", async () => {
   if (!pendingFiles.length) return;
@@ -294,7 +299,8 @@ function renderInfo() {
     d.className = "file-item" + (f.name === S.currentKey ? "" : "");
     d.style.cssText = "cursor:pointer;border-color:" + (f.name === S.currentKey ? "var(--accent)" : "var(--line)");
     const label = f.name === "text" ? "粘贴文本" : f.name;
-    d.innerHTML = `<span class="no">${f.order}</span><span class="nm">${esc(label)}</span><span class="st">${f.char_count}字/${f.chapter_count}章</span>`;
+    const cnt = `${f.chapter_count || 0}章 · ${fmtCount(f.char_count)}字符` + (f.hanzi_count ? `（汉字${fmtCount(f.hanzi_count)}）` : "");
+    d.innerHTML = `<span class="no">${f.order}</span><span class="nm">${esc(label)}${f.fromHistory ? ' <span style="color:var(--accent2)">[历史]</span>' : ""}</span><span class="st">${cnt}</span>`;
     d.addEventListener("click", () => { S.currentKey = f.name; renderInfo(); renderOutput(); });
     box.appendChild(d);
   });
@@ -337,6 +343,7 @@ $("btnGenerate").addEventListener("click", async () => {
   if (stage === "1") {
     const f = S.files.find(x => x.name === k);
     if (!f || !f.text) { toast("来源文本为空", true); return; }
+    if (f.fromHistory) { toast("历史记录已含阶段 1 拆解结果，请直接进入阶段 2，或先清空来源重新解析", true); return; }
   } else {
     const prev = res["stage" + (stage - 1)];
     if (!prev) { toast(`请先生成阶段 ${stage - 1}`, true); return; }
@@ -362,6 +369,7 @@ $("btnGenerate").addEventListener("click", async () => {
     S.stage = stage;
     renderSteps();
     renderOutput();
+    persistHistory(); // 生成成功后自动写入历史记录
   } catch (e) {
     toast("生成失败：" + e, true);
   } finally {
@@ -384,6 +392,7 @@ $("btnScore").addEventListener("click", async () => {
     const r = await post("/api/score", { script, api });
     res.score = r.content;
     renderScore();
+    persistHistory(); // 评分结果同样自动保存
     toast("评分完成");
   } catch (e) {
     toast("评分失败：" + e, true);
@@ -472,6 +481,7 @@ $("btnEdit").addEventListener("click", () => {
     outputEl().className = "md";
     outputEl().innerHTML = renderMarkdown(res["stage" + S.stage]);
     $("btnEdit").textContent = "编辑";
+    persistHistory(); // 编辑后的修改同步到历史
     toast("已保存修改");
   }
 });
@@ -534,6 +544,7 @@ $("btnBatch").addEventListener("click", async () => {
     S.stage = "2";
     renderSteps();
     renderOutput();
+    persistHistory(); // 批量生成后统一保存
     toast("批量生成完成：" + S.files.length + " 个来源的剧本已生成");
   } catch (e) {
     toast("批量生成中断：" + e, true);
@@ -544,13 +555,107 @@ $("btnBatch").addEventListener("click", async () => {
 
 /* ========== 12. 其他 ========== */
 $("btnClear").addEventListener("click", () => {
-  if (!confirm("确定清空所有已解析来源与生成结果？")) return;
+  if (!confirm("确定清空所有已解析来源与生成结果？（历史记录不受影响）")) return;
   S.files = []; S.results = {}; S.currentKey = null; pendingFiles = [];
   $("novelText").value = ""; $("fileList").innerHTML = ""; $("infoBox").innerHTML = "";
   $("btnAnalyzeFiles").disabled = true; $("btnBatch").disabled = true;
   S.stage = "1"; renderSteps(); renderOutput();
   toast("已清空");
 });
+
+/* ========== 12.5 生成记录（历史） ========== */
+function buildHistoryPayload() {
+  // 汇总 S.results 中所有有内容的来源，一次性保存
+  const items = [];
+  for (const k of Object.keys(S.results)) {
+    const res = S.results[k];
+    if (!res || Object.keys(res).length === 0) continue;
+    const f = S.files.find(x => x.name === k) || {};
+    const payload = {
+      key: k,
+      source_name: k === "text" ? "粘贴文本" : k,
+      char_count: f.char_count || 0,
+      chapter_count: f.chapter_count || 0,
+      results: {
+        stage1: res.stage1 || null,
+        stage2: res.stage2 || null,
+        stage3: res.stage3 || null,
+        stage4: res.stage4 || null,
+        score: res.score || null
+      }
+    };
+    items.push(payload);
+  }
+  return items;
+}
+
+async function persistHistory() {
+  const items = buildHistoryPayload();
+  if (!items.length) return;
+  try {
+    const r = await post("/api/history/save", { items });
+    if (r.items) renderHistory(r.items);
+  } catch (e) { /* 保存失败不阻塞主流程 */ }
+}
+
+async function refreshHistory() {
+  try {
+    const r = await post("/api/history/save", { items: buildHistoryPayload() }); // 先把当前会话结果也并入
+    renderHistory(r.items || []);
+  } catch (e) {
+    $("historyList").innerHTML = `<div class="empty" style="padding:8px;font-size:12px">历史加载失败：${esc(e)}</div>`;
+  }
+}
+
+function renderHistory(items) {
+  const box = $("historyList");
+  if (!items.length) {
+    box.innerHTML = `<div class="empty" style="padding:8px;font-size:12px">暂无历史记录，生成结果会自动保存。</div>`;
+    return;
+  }
+  box.innerHTML = "";
+  items.forEach(h => {
+    const has = h.has || {};
+    const tags = Object.keys(has).filter(s => has[s]).map(s => s === "score" ? "评分" : "阶段" + s.slice(5)).join("·");
+    const item = document.createElement("div");
+    item.className = "file-item";
+    item.style.cssText = "margin-bottom:6px;padding:8px;cursor:pointer";
+    item.innerHTML = `<span class="nm" style="flex:1">${esc(h.source_name)}<span style="display:block;font-size:11px;color:var(--muted)">${h.chapter_count || 0}章 · ${fmtCount(h.char_count)}字符 · ${esc(tags)} · ${esc(h.updated_at || "")}</span></span>`;
+    item.addEventListener("click", () => loadHistoryItem(h.key));
+    box.appendChild(item);
+  });
+}
+
+async function loadHistoryItem(key) {
+  try {
+    const r = await post("/api/history/load", { key });
+    const it = r.item;
+    if (!it) { toast("记录不存在", true); return; }
+    // 恢复来源占位（不含全文，仅保留元信息，标记 fromHistory 防止误触发阶段1重生成）
+    if (!S.files.find(x => x.name === it.key)) {
+      S.files.push({
+        name: it.key,
+        text: "",
+        char_count: it.char_count || 0,
+        chapter_count: it.chapter_count || 0,
+        order: S.files.length + 1,
+        fromHistory: true
+      });
+    }
+    S.results[it.key] = it.stages || {};
+    S.currentKey = it.key;
+    S.stage = (it.stages && it.stages.stage4) ? "4" : (it.stages && it.stages.stage3) ? "3" : (it.stages && it.stages.stage2) ? "2" : (it.stages && it.stages.stage1) ? "1" : "1";
+    renderInfo();
+    renderSteps();
+    renderOutput();
+    toast("已载入历史记录：" + it.source_name);
+  } catch (e) {
+    toast("载入失败：" + e, true);
+  }
+}
+
+$("btnRefreshHistory").addEventListener("click", refreshHistory);
+refreshHistory(); // 初始化时载入历史
 
 let progressTimer = null;
 let currentBatchInfo = null; // 批量生成时的文件级提示，如"文件 2/5（第3章.txt）"

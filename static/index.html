@@ -64,6 +64,11 @@ textarea#novelText{width:100%;height:230px;resize:vertical;margin-bottom:10px;li
 .step.done{border-color:var(--accent2);color:var(--accent2)}
 .step.done .idx{background:var(--accent2);color:#111}
 
+/* 顶部固定工具条：步骤条 + 卡片头部（文件信息 + 操作按钮） */
+.sticky-bar{position:sticky;top:0;z-index:20;background:var(--bg);margin:-20px -20px 14px;padding:10px 20px 12px;border-bottom:1px solid var(--line)}
+.sticky-bar .steps{margin-bottom:10px}
+.sticky-bar .card-head{border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+
 /* 输出卡片 */
 .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
 .card-head{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
@@ -158,18 +163,26 @@ footer{color:var(--muted);font-size:12px;padding:20px 0 8px;text-align:center}
       <button id="btnBatch" disabled>批量生成全部</button>
       <button id="btnClear">清空</button>
     </div>
+
+    <div id="historyBox" style="margin-top:14px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <label style="margin:0">历史记录（自动保存）</label>
+        <button id="btnRefreshHistory" class="ghost" style="padding:3px 10px;font-size:12px">刷新</button>
+      </div>
+      <div id="historyList" style="max-height:230px;overflow-y:auto"></div>
+    </div>
   </aside>
 
   <section class="content">
-    <div class="steps">
-      <div class="step" data-stage="1"><span class="idx">1</span>拆解</div>
-      <div class="step" data-stage="2"><span class="idx">2</span>剧本</div>
-      <div class="step" data-stage="3"><span class="idx">3</span>分镜</div>
-      <div class="step" data-stage="4"><span class="idx">4</span>提示词</div>
-      <div class="step" data-stage="score"><span class="idx">★</span>评分</div>
-    </div>
+    <div class="sticky-bar">
+      <div class="steps">
+        <div class="step" data-stage="1"><span class="idx">1</span>拆解</div>
+        <div class="step" data-stage="2"><span class="idx">2</span>剧本</div>
+        <div class="step" data-stage="3"><span class="idx">3</span>分镜</div>
+        <div class="step" data-stage="4"><span class="idx">4</span>提示词</div>
+        <div class="step" data-stage="score"><span class="idx">★</span>评分</div>
+      </div>
 
-    <div class="card">
       <div class="card-head">
         <span class="title" id="cardTitle">阶段 1 · 小说拆解</span>
         <span class="sub" id="cardSub"></span>
@@ -181,6 +194,9 @@ footer{color:var(--muted);font-size:12px;padding:20px 0 8px;text-align:center}
           <button id="btnExport">导出全部</button>
         </span>
       </div>
+    </div>
+
+    <div class="card">
       <div class="card-body">
         <div id="progressBox" class="progress-box" style="display:none">
           <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
