@@ -515,7 +515,9 @@ $("btnBatch").addEventListener("click", async () => {
   if (!api.api_key) { toast("请先填写并保存 API Key", true); return; }
   setBusy(true, "批量生成中…");
   try {
-    for (const f of S.files) {
+    for (let idx = 0; idx < S.files.length; idx++) {
+      const f = S.files[idx];
+      currentBatchInfo = "文件 " + (idx + 1) + "/" + S.files.length + "（" + f.name + "）";
       S.currentKey = f.name;
       if (!S.results[f.name]) S.results[f.name] = {};
       const res = S.results[f.name];
@@ -550,6 +552,31 @@ $("btnClear").addEventListener("click", () => {
   toast("已清空");
 });
 
+let progressTimer = null;
+let currentBatchInfo = null; // 批量生成时的文件级提示，如"文件 2/5（第3章.txt）"
+function startProgress(label) {
+  const box = $("progressBox"), bar = $("progressBar"), tip = $("progressTip");
+  box.style.display = "block";
+  bar.style.width = "3%";
+  tip.textContent = label || "处理中…";
+  progressTimer = setInterval(async () => {
+    try {
+      const r = await fetch("/api/progress").then(x => x.json());
+      if (r.running) {
+        bar.style.width = Math.max(3, Math.min(100, r.percent || 3)) + "%";
+        tip.textContent = (currentBatchInfo ? currentBatchInfo + " · " : "") + (r.message || label || "处理中…");
+      }
+    } catch (e) { /* 轮询失败忽略，下一轮重试 */ }
+  }, 800);
+}
+function stopProgress() {
+  clearInterval(progressTimer); progressTimer = null;
+  currentBatchInfo = null;
+  const box = $("progressBox"), bar = $("progressBar"), tip = $("progressTip");
+  box.style.display = "none";
+  bar.style.width = "0";
+  tip.textContent = "";
+}
 function setBusy(busy, label) {
   const btn = $("btnGenerate");
   btn.disabled = busy;
@@ -557,8 +584,10 @@ function setBusy(busy, label) {
   $("btnScore").disabled = busy;
   if (busy) {
     btn.innerHTML = `<span class="spin"></span>${label || "处理中…"}`;
+    startProgress(label);
   } else {
     btn.textContent = STAGE_META[S.stage === "score" ? "2" : S.stage].btn;
+    stopProgress();
   }
 }
 

@@ -25,6 +25,13 @@ PORT = int(os.environ.get("PORT", "8000"))
 
 MAX_CONTEXT = 12000  # 阶段2及以上上下文的截断上限（防止超长拆解结果溢出）
 
+# 全局进度状态：生成/评分过程中逐步更新，前端通过 /api/progress 轮询
+PROGRESS = {"running": False, "stage": None, "message": "", "percent": 0}
+
+
+def set_progress(stage=None, message="", percent=0, running=True):
+    PROGRESS.update(stage=stage, message=message, percent=percent, running=running)
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # 静默日志
@@ -59,6 +66,8 @@ class Handler(BaseHTTPRequestHandler):
             if ctype.startswith("text/"):
                 ctype += "; charset=utf-8"
             self._serve_file(os.path.join(STATIC_DIR, rel), ctype)
+        elif path == "/api/progress":
+            self._handle_progress()
         else:
             self._send(404, json.dumps({"error": "not found"}))
 
@@ -163,34 +172,47 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             warning = None
+            set_progress(stage=stage, message="准备生成阶段 %s…" % stage, percent=5)
             if stage == "1":
                 text = (body.get("novel_text") or "").strip()
                 if not text:
+                    set_progress(running=False)
                     self._send(400, json.dumps({"error": "请提供小说文本"}))
                     return
                 chunks = analyze.chunk_text(text)
-                if len(chunks) == 1:
+                total = len(chunks)
+                if total == 1:
+                    set_progress(stage=stage, message="阶段1 拆解中…", percent=20)
                     content = call(build_prompt("1", {"novel_text": chunks[0]}))
+                    set_progress(stage=stage, message="阶段1 拆解完成", percent=100)
                 else:
                     parts = []
                     for i, chunk in enumerate(chunks, 1):
-                        parts.append("### 分块 %d/%d\n\n%s" % (i, len(chunks), call(build_prompt("1", {"novel_text": chunk}))))
+                        set_progress(stage=stage, message="阶段1 拆解 · 分块 %d/%d" % (i, total), percent=int(20 + (i - 1) / total * 75))
+                        parts.append("### 分块 %d/%d\n\n%s" % (i, total, call(build_prompt("1", {"novel_text": chunk}))))
+                        set_progress(stage=stage, message="阶段1 拆解 · 分块 %d/%d" % (i, total), percent=int(20 + i / total * 75))
                     content = "\n\n---\n\n".join(parts)
-                    warning = "文本较长，已自动切为 %d 块拆解并合并" % len(chunks)
+                    warning = "文本较长，已自动切为 %d 块拆解并合并" % total
+                    set_progress(stage=stage, message="阶段1 拆解完成（%d 块已合并）" % total, percent=100)
             else:
                 context = body.get("context") or ""
                 if len(context) > MAX_CONTEXT:
                     context = context[:MAX_CONTEXT]
                     warning = "上一步结果过长，已截取前 %d 字生成" % MAX_CONTEXT
+                stage_names = {"2": "剧本", "3": "分镜", "4": "提示词"}
+                set_progress(stage=stage, message="正在生成阶段 %s（%s）…" % (stage, stage_names.get(stage, "")), percent=20)
                 content = call(build_prompt(stage, dict(body, context=context)))
+                set_progress(stage=stage, message="阶段 %s 生成完成" % stage, percent=100)
 
             resp = {"stage": stage, "content": content}
             if warning:
                 resp["warning"] = warning
             self._send(200, json.dumps(resp, ensure_ascii=False))
         except LLMError as e:
+            set_progress(running=False)
             self._send(502, json.dumps({"error": "LLM 调用失败: " + str(e)}, ensure_ascii=False))
         except Exception as e:  # noqa: BLE001
+            set_progress(running=False)
             self._send(500, json.dumps({"error": "服务器错误: " + str(e)}, ensure_ascii=False))
 
     # ---------- 剧本评分 ----------
@@ -216,16 +238,24 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         try:
+            set_progress(stage="score", message="剧本评分中…", percent=20)
             messages = [
                 {"role": "system", "content": "你是资深短剧制片人与编剧导师，评分客观、犀利、可执行。"},
                 {"role": "user", "content": build_score_prompt({"script": script})},
             ]
             content = chat(base_url, api_key, model, messages)
+            set_progress(stage="score", message="评分完成", percent=100)
             self._send(200, json.dumps({"content": content}, ensure_ascii=False))
         except LLMError as e:
+            set_progress(running=False)
             self._send(502, json.dumps({"error": "LLM 调用失败: " + str(e)}, ensure_ascii=False))
         except Exception as e:  # noqa: BLE001
+            set_progress(running=False)
             self._send(500, json.dumps({"error": "服务器错误: " + str(e)}, ensure_ascii=False))
+
+    # ---------- 查询生成进度 ----------
+    def _handle_progress(self):
+        self._send(200, json.dumps(PROGRESS, ensure_ascii=False))
 
     # ---------- 测试 API Key 是否可用 ----------
     def _handle_test_key(self):
@@ -248,16 +278,20 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         try:
+            set_progress(stage="test", message="正在测试 API Key 连接…", percent=20)
             messages = [
                 {"role": "system", "content": "You are a helpful assistant. Reply with exactly: OK"},
                 {"role": "user", "content": "ping"},
             ]
             # 测试用短超时，避免误以为卡死
             reply = chat(base_url, api_key, model, messages, timeout=30)
+            set_progress(stage="test", message="连接成功", percent=100)
             self._send(200, json.dumps({"ok": True, "model": model, "reply": reply.strip()[:100]}, ensure_ascii=False))
         except LLMError as e:
+            set_progress(running=False)
             self._send(200, json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
         except Exception as e:  # noqa: BLE001
+            set_progress(running=False)
             self._send(200, json.dumps({"ok": False, "error": "服务器错误: " + str(e)}, ensure_ascii=False))
 
 
