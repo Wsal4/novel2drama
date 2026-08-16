@@ -185,6 +185,33 @@ $("apiKey").addEventListener("blur", () => {
 });
 $("apiKey").addEventListener("input", () => { $("apiHint").textContent = ""; });
 $("saveApi").addEventListener("click", saveApi);
+// 测试 API Key 是否可用
+$("testApi").addEventListener("click", async () => {
+  const btn = $("testApi");
+  const hint = $("apiHint");
+  const api = getApi();
+  if (!api.api_key) { toast("请先填写 API Key", true); return; }
+  btn.disabled = true;
+  const oldText = btn.textContent;
+  btn.textContent = "测试中…";
+  hint.textContent = "";
+  try {
+    const r = await post("/api/test-key", { api });
+    if (r.ok) {
+      hint.textContent = "✓ 连接成功 · " + (r.model || "") + " · 回复: " + (r.reply || "");
+      toast("API Key 可用");
+    } else {
+      hint.textContent = "✗ 连接失败: " + (r.error || "未知错误");
+      toast("API Key 不可用", true);
+    }
+  } catch (e) {
+    hint.textContent = "✗ 请求异常: " + e.message;
+    toast("请求异常", true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = oldText;
+  }
+});
 
 /* ========== 6. 来源解析（文本 / 文件） ========== */
 $("btnAnalyzeText").addEventListener("click", async () => {

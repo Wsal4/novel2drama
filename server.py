@@ -72,6 +72,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_generate()
         elif path == "/api/score":
             self._handle_score()
+        elif path == "/api/test-key":
+            self._handle_test_key()
         else:
             self._send(404, json.dumps({"error": "not found"}))
 
@@ -224,6 +226,39 @@ class Handler(BaseHTTPRequestHandler):
             self._send(502, json.dumps({"error": "LLM 调用失败: " + str(e)}, ensure_ascii=False))
         except Exception as e:  # noqa: BLE001
             self._send(500, json.dumps({"error": "服务器错误: " + str(e)}, ensure_ascii=False))
+
+    # ---------- 测试 API Key 是否可用 ----------
+    def _handle_test_key(self):
+        try:
+            body = self._read_json()
+        except Exception as e:  # noqa: BLE001
+            self._send(400, json.dumps({"error": "bad request: " + str(e)}, ensure_ascii=False))
+            return
+
+        api = body.get("api") or {}
+        base_url = api.get("base_url") or os.environ.get("LLM_BASE_URL", "https://api.deepseek.com/v1")
+        api_key = api.get("api_key") or os.environ.get("LLM_API_KEY", "")
+        model = api.get("model") or os.environ.get("LLM_MODEL", "deepseek-chat")
+
+        if not api_key:
+            self._send(400, json.dumps({"error": "API Key 为空"}))
+            return
+        if not base_url or not model:
+            self._send(400, json.dumps({"error": "API 地址或模型名不能为空"}))
+            return
+
+        try:
+            messages = [
+                {"role": "system", "content": "You are a helpful assistant. Reply with exactly: OK"},
+                {"role": "user", "content": "ping"},
+            ]
+            # 测试用短超时，避免误以为卡死
+            reply = chat(base_url, api_key, model, messages, timeout=30)
+            self._send(200, json.dumps({"ok": True, "model": model, "reply": reply.strip()[:100]}, ensure_ascii=False))
+        except LLMError as e:
+            self._send(200, json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
+        except Exception as e:  # noqa: BLE001
+            self._send(200, json.dumps({"ok": False, "error": "服务器错误: " + str(e)}, ensure_ascii=False))
 
 
 def main():
