@@ -9,6 +9,7 @@ const PROVIDERS = {
   qwen:     { name: "通义千问",                url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
   zhipu:    { name: "智谱 GLM",               url: "https://open.bigmodel.cn/api/paas/v4",   model: "glm-4-flash" },
   openai:   { name: "OpenAI",                 url: "https://api.openai.com/v1",             model: "gpt-4o-mini" },
+  minimax:  { name: "MiniMax",                url: "https://api.minimaxi.com/v1",           model: "MiniMax-Text-01" },
   volces:   { name: "豆包 (火山方舟)",         url: "https://ark.cn-beijing.volces.com/api/v3", model: "" },
   custom:   { name: "自定义",                  url: "", model: "" },
 };
@@ -20,6 +21,10 @@ function detectProvider(key) {
   if (key.startsWith("sk-")) {
     // sk- 前缀：DeepSeek / Kimi / 通义 / OpenAI 共用，默认 DeepSeek
     return "deepseek";
+  }
+  if (key.startsWith("eyJ")) {
+    // JWT 格式：MiniMax API Key
+    return "minimax";
   }
   // 智谱/豆包等无 sk- 前缀的长随机串，无法可靠区分
   return null;
