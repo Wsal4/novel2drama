@@ -45,6 +45,32 @@ STAGE_2_SCRIPT = """你是爆款短剧编剧。基于以下拆解结果，将小
 拆解结果：
 {decompose_result}"""
 
+
+STAGE_2_EPISODE_SCRIPT = """你是爆款短剧编剧。基于小说全局拆解与「第{episode_no}集」对应的小说原文，将小说改编为短剧剧本（第{episode_no}集，单集时长约{tik_duration}分钟）。
+
+硬性要求：
+- 本集剧情严格取材于下方「本集小说原文」，不得提前泄露后续情节{prev_end_hint}
+- 黄金3秒钩子开场（第一句台词或第一个动作必须抓人）
+- 每30秒一个新信息点或冲突升级
+- 结尾留悬念（勾引下一集）
+- 心理描写一律改为动作 + 画外音（VO）
+- 台词每句不超过15字，口语化
+- 场景变化不超过{scene_limit}个
+
+输出格式（Markdown）：
+## 第{episode_no}集 {episode_title}
+### 场景1：{{场景名}}
+【地点】【时间】【人物】
+动作描述
+角色：台词
+（画外音）xxx
+
+全局拆解（人物/场景/冲突/情绪，用于人设一致）：
+{decompose_result}
+{prev_episode_block}
+本集小说原文：
+{novel_segment}"""
+
 STAGE_3_STORYBOARD = """你是短剧分镜师。将以下剧本转为标准分镜表，输出 Markdown 表格：
 
 | 镜号 | 时长 | 景别 | 画面描述 | 角色动作 | 台词字幕 | 音效配乐 |
@@ -97,6 +123,17 @@ def build_prompt(stage, payload):
     if stage == "1":
         return STAGE_1_DECOMPOSE.format(novel_text=payload.get("novel_text", ""))
     if stage == "2":
+        if payload.get("episode_no") is not None:
+            return STAGE_2_EPISODE_SCRIPT.format(
+                episode_no=payload.get("episode_no", 1),
+                episode_title=payload.get("episode_title", "命运的齿轮"),
+                tik_duration=payload.get("tik_duration", 3),
+                scene_limit=payload.get("scene_limit", 5),
+                prev_end_hint=payload.get("prev_end_hint", ""),
+                decompose_result=payload.get("context", ""),
+                prev_episode_block=payload.get("prev_episode_block", ""),
+                novel_segment=payload.get("novel_segment", ""),
+            )
         return STAGE_2_SCRIPT.format(
             tik_duration=payload.get("tik_duration", 3),
             scene_limit=payload.get("scene_limit", 5),

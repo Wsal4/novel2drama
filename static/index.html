@@ -5,80 +5,115 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Novel2Drama · 小说改 AI 短剧工作台</title>
 <style>
+/* ===== Apple 风格主题 ===== */
 :root{
-  --bg:#0f1115; --panel:#171a21; --panel2:#1d212b; --line:#2a2f3a;
-  --txt:#e6e8ee; --muted:#8b93a3; --accent:#ff6b3d; --accent2:#3dd68c;
-  --warn:#f5c14e; --danger:#ff5c5c; --blue:#4ea1ff;
+  --bg:#f5f5f7; --panel:#ffffff; --panel2:#f2f2f4; --line:rgba(0,0,0,.09);
+  --txt:#1d1d1f; --muted:#86868b; --accent:#0071e3; --accent-h:#0077ed;
+  --accent2:#34c759; --warn:#ff9f0a; --danger:#ff3b30;
+  --shadow:0 2px 12px rgba(0,0,0,.06),0 1px 3px rgba(0,0,0,.04);
+  --radius:14px; --radius-s:10px;
+  --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","Segoe UI Variable","Segoe UI",system-ui,"PingFang SC","Microsoft YaHei",sans-serif;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#000000; --panel:#1c1c1e; --panel2:#2c2c2e; --line:rgba(255,255,255,.12);
+    --txt:#f5f5f7; --muted:#98989d; --accent:#0a84ff; --accent-h:#409cff;
+    --accent2:#30d158; --warn:#ffd60a; --danger:#ff453a;
+    --shadow:0 2px 14px rgba(0,0,0,.5);
+  }
 }
 *{box-sizing:border-box;margin:0;padding:0}
-body{background:var(--bg);color:var(--txt);font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;font-size:14px;line-height:1.6}
-a{color:var(--blue);text-decoration:none}
-button{font-family:inherit;cursor:pointer;border:none;border-radius:8px;background:var(--panel2);color:var(--txt);padding:8px 14px;font-size:13px;transition:.15s}
-button:hover{filter:brightness(1.2)}
+body{background:var(--bg);color:var(--txt);font-family:var(--font);font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased}
+a{color:var(--accent);text-decoration:none}
+button{font-family:inherit;cursor:pointer;border:none;border-radius:var(--radius-s);background:var(--panel2);color:var(--txt);padding:8px 16px;font-size:13px;transition:all .18s ease}
+button:hover{filter:brightness(.96);transform:translateY(-1px)}
+button:active{transform:translateY(0)}
 button.primary{background:var(--accent);color:#fff;font-weight:600}
+button.primary:hover{background:var(--accent-h);filter:none}
 button.ghost{background:transparent;border:1px solid var(--line)}
-button:disabled{opacity:.45;cursor:not-allowed}
-input,select,textarea{font-family:inherit;background:var(--panel2);border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:8px 10px;font-size:13px;outline:none}
-input:focus,select:focus,textarea:focus{border-color:var(--accent)}
+button:disabled{opacity:.4;cursor:not-allowed;transform:none}
+input,select,textarea{font-family:inherit;background:var(--panel2);border:1px solid transparent;color:var(--txt);border-radius:var(--radius-s);padding:8px 12px;font-size:13px;outline:none;transition:all .18s ease}
+input:focus,select:focus,textarea:focus{border-color:var(--accent);background:var(--panel)}
 label{color:var(--muted);font-size:12px;display:block;margin-bottom:4px}
 
-/* 顶栏 */
-header{display:flex;align-items:center;gap:16px;padding:12px 20px;border-bottom:1px solid var(--line);background:var(--panel)}
-.logo{font-size:18px;font-weight:700;letter-spacing:.5px;white-space:nowrap}
+/* 顶栏：毛玻璃 */
+header{position:sticky;top:0;z-index:50;display:flex;align-items:center;gap:16px;padding:10px 24px;backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%);background:color-mix(in srgb,var(--bg) 72%,transparent);border-bottom:1px solid var(--line)}
+.logo{font-size:18px;font-weight:700;letter-spacing:.3px;white-space:nowrap;display:flex;align-items:center;gap:8px}
+.logo .dot{width:10px;height:10px;border-radius:50%;background:linear-gradient(135deg,var(--accent),#5ac8fa);display:inline-block}
 .logo span{color:var(--accent)}
+
 .api-bar{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;margin-left:auto;justify-content:flex-end}
 .api-bar .field{display:flex;flex-direction:column}
-.api-bar input{width:170px}
-.api-bar input.wide{width:280px}
+.api-bar input{width:150px}
+.api-bar input.wide{width:250px}
 .api-hint{color:var(--warn);font-size:12px;align-self:center}
+#apiHint:empty{display:none}
 
-/* 主布局 */
-main{display:grid;grid-template-columns:340px 1fr;gap:0;height:calc(100vh - 58px)}
-aside{border-right:1px solid var(--line);overflow-y:auto;padding:16px;background:var(--panel)}
-section.content{overflow-y:auto;padding:20px;background:var(--bg)}
+/* 工作台主布局 */
+#workbenchView main{display:grid;grid-template-columns:340px 1fr;gap:0;height:calc(100vh - 60px)}
+#workbenchView aside{border-right:1px solid var(--line);overflow-y:auto;padding:18px;background:var(--panel)}
+#workbenchView section.content{overflow-y:auto;padding:20px;background:var(--bg)}
 
 /* 输入区 */
-.tabs{display:flex;gap:6px;margin-bottom:12px}
-.tab{flex:1;text-align:center;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:7px;color:var(--muted)}
-.tab.active{color:#fff;border-color:var(--accent);background:rgba(255,107,61,.12)}
+.tabs{display:flex;gap:6px;margin-bottom:14px;background:var(--panel2);border-radius:10px;padding:3px}
+.tab{flex:1;text-align:center;background:transparent;border-radius:8px;padding:6px;color:var(--muted);font-size:13px}
+.tab.active{color:var(--txt);background:var(--panel);box-shadow:0 1px 4px rgba(0,0,0,.12)}
 textarea#novelText{width:100%;height:230px;resize:vertical;margin-bottom:10px;line-height:1.7}
-.drop{width:100%;border:2px dashed var(--line);border-radius:10px;padding:18px;text-align:center;color:var(--muted);font-size:13px;cursor:pointer;margin-bottom:10px;transition:.15s}
-.drop:hover,.drop.drag{border-color:var(--accent);color:var(--txt)}
-.file-item{display:flex;align-items:center;gap:8px;padding:7px 10px;background:var(--panel2);border:1px solid var(--line);border-radius:8px;margin-bottom:6px;font-size:13px}
+.drop{width:100%;border:2px dashed var(--line);border-radius:var(--radius);padding:18px;text-align:center;color:var(--muted);font-size:13px;cursor:pointer;margin-bottom:10px;transition:.18s;background:var(--panel2)}
+.drop:hover,.drop.drag{border-color:var(--accent);color:var(--txt);background:color-mix(in srgb,var(--accent) 6%,var(--panel2))}
+.file-item{display:flex;align-items:center;gap:8px;padding:7px 10px;background:var(--panel2);border-radius:var(--radius-s);margin-bottom:6px;font-size:13px}
 .file-item .no{background:var(--accent);color:#fff;border-radius:50%;width:20px;height:20px;display:flex;align-items:center;justify-content:center;font-size:11px;flex-shrink:0}
 .file-item .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .file-item .st{font-size:11px;color:var(--muted)}
 .file-item button.del{background:transparent;color:var(--muted);padding:2px 6px;font-size:14px}
 .file-item button.del:hover{color:var(--danger)}
-.chapters{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-top:12px;max-height:170px;overflow-y:auto;font-size:13px;color:var(--muted)}
+.chapters{background:var(--panel2);border-radius:var(--radius-s);padding:10px 12px;margin-top:12px;max-height:170px;overflow-y:auto;font-size:13px;color:var(--muted)}
 .chapters b{color:var(--txt)}
 .btn-row{display:flex;gap:8px;margin-top:12px}
 .btn-row button{flex:1}
 
 /* 步骤条 */
 .steps{display:flex;gap:6px;margin-bottom:16px;flex-wrap:wrap}
-.step{display:flex;align-items:center;gap:6px;background:var(--panel2);border:1px solid var(--line);border-radius:20px;padding:5px 14px;font-size:13px;color:var(--muted);cursor:pointer}
-.step .idx{background:var(--line);color:var(--muted);border-radius:50%;width:20px;height:20px;display:flex;align-items:center;justify-content:center;font-size:11px}
-.step.active{border-color:var(--accent);color:#fff}
+.step{display:flex;align-items:center;gap:6px;background:var(--panel2);border-radius:20px;padding:5px 14px;font-size:13px;color:var(--muted);cursor:pointer;transition:.18s}
+.step:hover{color:var(--txt)}
+.step .idx{background:color-mix(in srgb,var(--muted) 22%,transparent);color:var(--muted);border-radius:50%;width:20px;height:20px;display:flex;align-items:center;justify-content:center;font-size:11px}
+.step.active{background:color-mix(in srgb,var(--accent) 14%,var(--panel));color:var(--accent)}
 .step.active .idx{background:var(--accent);color:#fff}
-.step.done{border-color:var(--accent2);color:var(--accent2)}
-.step.done .idx{background:var(--accent2);color:#111}
+.step.done{color:var(--accent2)}
+.step.done .idx{background:var(--accent2);color:#fff}
 
-/* 顶部固定工具条：步骤条 + 卡片头部（文件信息 + 操作按钮） */
-.sticky-bar{position:sticky;top:0;z-index:20;background:var(--bg);margin:-20px -20px 14px;padding:10px 20px 12px;border-bottom:1px solid var(--line)}
-.sticky-bar .steps{margin-bottom:10px}
-.sticky-bar .card-head{border:1px solid var(--line);border-radius:12px;background:var(--panel)}
+/* 顶部固定工具条 */
+.sticky-bar{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);margin:-20px -20px 14px;padding:8px 14px 10px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:8px;flex-wrap:nowrap;overflow-x:auto}
+.tool-group{display:flex;align-items:center;gap:10px;flex:0 0 auto;border:1px solid var(--line);border-radius:var(--radius-s);padding:6px 10px;background:var(--panel);box-shadow:var(--shadow)}
+.tool-group .steps{margin-bottom:0;flex:0 0 auto;gap:4px}
+.sticky-bar .steps{margin-bottom:0;flex:0 0 auto;gap:4px}
+.sticky-bar .step{padding:3px 8px;font-size:12px;gap:5px;background:transparent;border:1px solid var(--line)}
+.sticky-bar .step .idx{width:16px;height:16px;font-size:10px}
+.sticky-bar .step.active{border-color:var(--accent)}
+.sticky-bar .param-grid{margin-bottom:0;flex:0 0 auto;grid-template-columns:repeat(3,minmax(74px,1fr));gap:6px;border:none;border-radius:0;padding:0;background:transparent;box-shadow:none}
+.sticky-bar .param-grid .field label{font-size:10px;margin-bottom:2px;white-space:nowrap}
+.sticky-bar .param-grid input{padding:3px 5px;font-size:12px;background:var(--panel2)}
+.sticky-bar .param-grid input::placeholder{font-size:10px;color:var(--muted)}
+.sticky-bar .card-head{flex:1 1 240px;padding:7px 10px;gap:6px;border:none;background:transparent}
+.sticky-bar .card-head .title{font-size:13px}
+.sticky-bar .card-head .ops{gap:4px}
+.sticky-bar .card-head button{padding:4px 10px;font-size:12px}
+@media (max-width:1180px){
+  .sticky-bar{flex-wrap:wrap}
+  .tool-group{flex-wrap:wrap}
+  .sticky-bar .param-grid{grid-template-columns:repeat(3,minmax(64px,1fr))}
+}
 
 /* 输出卡片 */
-.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
 .card-head{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .card-head .title{font-weight:700;font-size:15px}
 .card-head .sub{color:var(--muted);font-size:12px}
 .card-head .ops{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
-.card-body{padding:16px}
+.card-body{padding:18px}
 .empty{color:var(--muted);text-align:center;padding:40px 0;font-size:13px}
 #output.md{min-height:260px}
-#output.editing{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:12px;min-height:260px;white-space:pre-wrap;font-family:Consolas,monospace;font-size:13px;line-height:1.7;outline:none}
+#output.editing{background:var(--panel2);border:1px solid var(--line);border-radius:var(--radius-s);padding:12px;min-height:260px;white-space:pre-wrap;font-family:Consolas,monospace;font-size:13px;line-height:1.7;outline:none}
 #output.md h1,#output.md h2,#output.md h3{margin:14px 0 8px;line-height:1.4}
 #output.md h1{font-size:20px;border-bottom:1px solid var(--line);padding-bottom:6px}
 #output.md h2{font-size:17px;border-bottom:1px solid var(--line);padding-bottom:4px}
@@ -88,34 +123,54 @@ textarea#novelText{width:100%;height:230px;resize:vertical;margin-bottom:10px;li
 #output.md li{margin:3px 0}
 #output.md blockquote{border-left:3px solid var(--accent);padding:4px 12px;color:var(--muted);margin:8px 0;background:var(--panel2)}
 #output.md code{background:var(--panel2);padding:2px 5px;border-radius:4px;font-size:12px;font-family:Consolas,monospace}
-#output.md pre{background:var(--panel2);padding:10px;border-radius:8px;overflow-x:auto;margin:8px 0}
+#output.md pre{background:var(--panel2);padding:10px;border-radius:var(--radius-s);overflow-x:auto;margin:8px 0}
 #output.md pre code{padding:0;background:none}
 #output.md table{border-collapse:collapse;margin:10px 0;width:100%;font-size:13px}
 #output.md th,#output.md td{border:1px solid var(--line);padding:7px 10px;text-align:left}
 #output.md th{background:var(--panel2);font-weight:600}
 #output.md hr{border:none;border-top:1px solid var(--line);margin:14px 0}
-#output.md strong{color:#fff}
+#output.md strong{color:var(--txt)}
 .spin{display:inline-block;width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:sp .8s linear infinite;vertical-align:-2px;margin-right:6px}
 @keyframes sp{to{transform:rotate(360deg)}}
-.progress-box{margin-bottom:14px;padding:10px 12px;background:var(--panel2);border:1px solid var(--line);border-radius:10px}
-.progress-track{height:8px;background:var(--panel);border-radius:5px;overflow:hidden}
-.progress-bar{height:100%;width:0;background:linear-gradient(90deg,var(--accent),#5eead4);border-radius:5px;transition:width .4s ease}
+.progress-box{margin-bottom:14px;padding:10px 12px;background:var(--panel2);border-radius:var(--radius-s)}
+.progress-track{height:8px;background:color-mix(in srgb,var(--muted) 20%,transparent);border-radius:5px;overflow:hidden}
+.progress-bar{height:100%;width:0;background:linear-gradient(90deg,var(--accent),#5ac8fa);border-radius:5px;transition:width .4s ease}
 .progress-tip{margin-top:6px;font-size:12px;color:var(--muted);min-height:16px}
-.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#232833;border:1px solid var(--line);padding:10px 18px;border-radius:10px;font-size:13px;z-index:99;box-shadow:0 8px 30px rgba(0,0,0,.5);max-width:80vw}
-.toast.err{border-color:var(--danger);color:var(--danger)}
+.toast{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow);padding:10px 20px;border-radius:12px;font-size:13px;z-index:99;max-width:80vw;transition:opacity .3s}
+.toast.err{color:var(--danger)}
 .score-sec{margin-top:14px;border-top:1px dashed var(--line);padding-top:12px}
 .score-sec h4{color:var(--accent2);margin-bottom:8px;font-size:14px}
 #scoreOut{font-size:13px}
 #scoreOut table{font-size:12.5px}
 .param-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-bottom:10px}
+.episode-tabs{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+.episode-bar{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.episode-bar .cnt{color:var(--muted);font-size:12px;margin-right:auto}
+.episode-bar button{padding:4px 10px;font-size:12px}
+.ep-item{border:1px solid var(--line);border-radius:var(--radius-s);background:var(--panel);overflow:hidden;transition:border-color .15s}
+.ep-item.open{border-color:var(--accent2)}
+.ep-item.pending{border-style:dashed;opacity:.75}
+.ep-head{display:flex;align-items:center;gap:8px;padding:8px 12px;cursor:pointer;user-select:none;font-size:13px;background:var(--panel)}
+.ep-head:hover{background:var(--panel2)}
+.ep-head .ep-arrow{color:var(--muted);font-size:10px;transition:transform .15s;width:12px;text-align:center;flex-shrink:0}
+.ep-item.open .ep-arrow{transform:rotate(90deg);color:var(--accent2)}
+.ep-head .ep-no{font-weight:700}
+.ep-head .ep-state{font-size:11px;color:var(--muted)}
+.ep-head .ep-state.fail{color:var(--danger)}
+.ep-body{display:none;border-top:1px solid var(--line);padding:12px 14px;background:var(--bg)}
+.ep-item.open .ep-body{display:block}
+.ep-body .md{min-height:0}
+.ep-body .md:empty::after{content:"（本集尚未生成内容）";color:var(--muted)}
 footer{color:var(--muted);font-size:12px;padding:20px 0 8px;text-align:center}
 ::-webkit-scrollbar{width:8px;height:8px}
 ::-webkit-scrollbar-thumb{background:var(--line);border-radius:4px}
+::-webkit-scrollbar-track{background:transparent}
+
 </style>
 </head>
 <body>
 <header>
-  <div class="logo">Novel<span>2</span>Drama</div>
+  <div class="logo"><span class="dot"></span>Novel<span>2</span>Drama</div>
   <div class="api-bar">
     <div class="field">
       <label>服务商（自动适配）</label>
@@ -139,6 +194,8 @@ footer{color:var(--muted);font-size:12px;padding:20px 0 8px;text-align:center}
   </div>
 </header>
 
+<!-- 工作台视图 -->
+<div id="workbenchView">
 <main>
   <aside>
     <div class="tabs">
@@ -166,7 +223,7 @@ footer{color:var(--muted);font-size:12px;padding:20px 0 8px;text-align:center}
 
     <div id="historyBox" style="margin-top:14px">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <label style="margin:0">历史记录（自动保存）</label>
+        <label style="margin:0">项目记录<span style="display:block;font-size:10px;color:var(--muted);font-weight:400">点击载入继续创作 · 显示断点进度</span></label>
         <button id="btnRefreshHistory" class="ghost" style="padding:3px 10px;font-size:12px">刷新</button>
       </div>
       <div id="historyList" style="max-height:230px;overflow-y:auto"></div>
@@ -175,12 +232,29 @@ footer{color:var(--muted);font-size:12px;padding:20px 0 8px;text-align:center}
 
   <section class="content">
     <div class="sticky-bar">
-      <div class="steps">
-        <div class="step" data-stage="1"><span class="idx">1</span>拆解</div>
-        <div class="step" data-stage="2"><span class="idx">2</span>剧本</div>
-        <div class="step" data-stage="3"><span class="idx">3</span>分镜</div>
-        <div class="step" data-stage="4"><span class="idx">4</span>提示词</div>
-        <div class="step" data-stage="score"><span class="idx">★</span>评分</div>
+      <div class="tool-group">
+        <div class="steps">
+          <div class="step" data-stage="1"><span class="idx">1</span>拆解</div>
+          <div class="step" data-stage="2"><span class="idx">2</span>剧本</div>
+          <div class="step" data-stage="3"><span class="idx">3</span>分镜</div>
+          <div class="step" data-stage="4"><span class="idx">4</span>提示词</div>
+          <div class="step" data-stage="score"><span class="idx">★</span>评分</div>
+        </div>
+
+        <div class="param-grid" id="episodeParams" style="display:none">
+          <div class="field">
+            <label>总集数 <span id="epRec" style="font-size:10px;color:var(--accent);font-weight:600"></span></label>
+            <input id="episodeCount" type="number" min="1" max="99" value="10">
+          </div>
+          <div class="field">
+            <label>生成集数</label>
+            <input id="episodeSelect" placeholder="留空=全部">
+          </div>
+          <div class="field">
+            <label>并发数</label>
+            <input id="concurrency" type="number" min="1" max="8" value="3">
+          </div>
+        </div>
       </div>
 
       <div class="card-head">
@@ -202,6 +276,12 @@ footer{color:var(--muted);font-size:12px;padding:20px 0 8px;text-align:center}
           <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
           <div id="progressTip" class="progress-tip"></div>
         </div>
+        <div id="episodeBar" class="episode-bar" style="display:none">
+          <span class="cnt" id="episodeCnt"></span>
+          <button id="btnExpandAll" class="ghost">全部展开</button>
+          <button id="btnCollapseAll" class="ghost">全部收起</button>
+        </div>
+        <div id="episodeTabs" class="episode-tabs" style="display:none"></div>
         <div id="output" class="md empty">先在左侧粘贴小说文本或上传文件，解析后点击「生成」。</div>
         <div class="score-sec" id="scoreSec" style="display:none">
           <h4>剧本评分报告</h4>
@@ -212,6 +292,7 @@ footer{color:var(--muted);font-size:12px;padding:20px 0 8px;text-align:center}
     <footer>Novel2Drama · 零依赖本地工具 · 数据仅在你的浏览器与本地服务之间流转</footer>
   </section>
 </main>
+</div>
 
 <script src="/static/app.js"></script>
 </body>

@@ -4,6 +4,7 @@
 import io
 import os
 import re
+import math
 import zipfile
 import xml.etree.ElementTree as ET
 
@@ -150,3 +151,72 @@ def _split_paragraphs(content, max_chars):
     if para_buf:
         chunks.append("\n".join(para_buf))
     return chunks
+
+
+def split_episodes(text, episode_count=10):
+    """将小说按章节边界均分为指定集数（章节不跨集）。
+
+    返回 [(ep_no, title, start_line, end_line), ...]；
+    无法识别章节时按行均分；集数超过可切分上限时自动截断。
+    """
+    text = text.strip()
+    if episode_count < 1:
+        episode_count = 1
+    lines = text.splitlines()
+    if not lines:
+        return []
+    chapters = detect_chapters(text)
+    if len(chapters) == 1 and chapters[0][1] == "全文":
+        # 无章节：按行均分
+        total = len(lines)
+        size = max(1, math.ceil(total / episode_count))
+        eps = []
+        for i in range(episode_count):
+            s = i * size
+            e = min(total, (i + 1) * size)
+            if s >= e:
+                break
+            eps.append((i + 1, "第%d集" % (i + 1), s, e - 1))
+        return eps
+    # 按章节边界均分：每集章数 = ceil(总章数 / 集数)
+    n_chap = len(chapters)
+    per = math.ceil(n_chap / episode_count)
+    eps = []
+    for i in range(episode_count):
+        cs = i * per
+        ce = min(n_chap, (i + 1) * per)
+        if cs >= ce:
+            break
+        start = chapters[cs][2]
+        end = chapters[ce - 1][3]
+        eps.append((i + 1, "第%d集" % (i + 1), start, end))
+    return eps
+
+
+def parse_episode_select(s, total):
+    """解析前端集数选择表达式，如 '1-5'、'1,3,5'、'2'；留空/非法返回全部。"""
+    s = (s or "").strip()
+    if not s:
+        return list(range(1, total + 1))
+    sel = set()
+    for part in s.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, _, b = part.partition("-")
+            try:
+                a, b = int(a), int(b)
+                if a > b:
+                    a, b = b, a
+                sel.update(range(max(1, a), min(total, b) + 1))
+            except ValueError:
+                continue
+        else:
+            try:
+                n = int(part)
+            except ValueError:
+                continue
+            if 1 <= n <= total:
+                sel.add(n)
+    return sorted(sel) if sel else list(range(1, total + 1))
