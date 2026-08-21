@@ -65,8 +65,25 @@ textarea#novelText{width:100%;height:230px;resize:vertical;margin-bottom:10px;li
 .file-item .no{background:var(--accent);color:#fff;border-radius:50%;width:20px;height:20px;display:flex;align-items:center;justify-content:center;font-size:11px;flex-shrink:0}
 .file-item .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .file-item .st{font-size:11px;color:var(--muted)}
+.stage-chips{display:flex;gap:4px;margin-top:5px;flex-wrap:wrap}
+.stage-chip{font-size:10px;line-height:1;padding:3px 6px;border-radius:10px;background:var(--panel3,#e8e8ed);color:var(--muted)}
+.stage-chip.on{background:var(--accent2);color:#fff}
+.file-item button.view:hover{background:var(--panel2)}
 .file-item button.del{background:transparent;color:var(--muted);padding:2px 6px;font-size:14px}
 .file-item button.del:hover{color:var(--danger)}
+/* 查看原文弹窗（文本查看器） */
+.modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.45);backdrop-filter:blur(4px);z-index:120;display:flex;align-items:center;justify-content:center;padding:16px}
+.modal{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);width:min(920px,100%);max-height:86vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.25)}
+.modal-head{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--line)}
+.modal-title{font-size:13px;font-weight:600;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.modal-meta{font-size:11px;color:var(--muted);white-space:nowrap}
+.modal-close{background:transparent;color:var(--muted);padding:2px 8px;font-size:15px;line-height:1}
+.modal-close:hover{color:var(--txt)}
+.modal-body{flex:1;min-height:0;width:100%;resize:none;border:none;outline:none;padding:12px 14px;font-family:ui-monospace,Consolas,"Cascadia Code",monospace;font-size:12.5px;line-height:1.7;color:var(--txt);background:transparent;white-space:pre-wrap;word-break:break-word}
+.modal-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 14px;border-top:1px solid var(--line)}
+.modal-foot-info{font-size:11px;color:var(--muted)}
+.modal-copy{background:var(--accent);color:#fff;font-weight:600;padding:6px 14px}
+.modal-copy:hover{background:var(--accent-h);filter:none}
 .chapters{background:var(--panel2);border-radius:var(--radius-s);padding:10px 12px;margin-top:12px;max-height:170px;overflow-y:auto;font-size:13px;color:var(--muted)}
 .chapters b{color:var(--txt)}
 .btn-row{display:flex;gap:8px;margin-top:12px}
@@ -157,6 +174,8 @@ textarea#novelText{width:100%;height:230px;resize:vertical;margin-bottom:10px;li
 .ep-head .ep-no{font-weight:700}
 .ep-head .ep-state{font-size:11px;color:var(--muted)}
 .ep-head .ep-state.fail{color:var(--danger)}
+.ep-head .ep-regen{margin-left:auto;background:var(--panel2);color:var(--muted);padding:2px 8px;font-size:11px;border-radius:6px}
+.ep-head .ep-regen:hover{color:var(--danger);background:color-mix(in srgb,var(--danger) 10%,var(--panel2))}
 .ep-body{display:none;border-top:1px solid var(--line);padding:12px 14px;background:var(--bg)}
 .ep-item.open .ep-body{display:block}
 .ep-body .md{min-height:0}
@@ -166,6 +185,13 @@ footer{color:var(--muted);font-size:12px;padding:20px 0 8px;text-align:center}
 ::-webkit-scrollbar-thumb{background:var(--line);border-radius:4px}
 ::-webkit-scrollbar-track{background:transparent}
 
+/* 登录弹层 */
+.modal{position:fixed;inset:0;background:rgba(0,0,0,.45);backdrop-filter:blur(4px);z-index:100;display:flex;align-items:center;justify-content:center}
+.modal-box{background:var(--panel);border:1px solid var(--line);border-radius:16px;box-shadow:var(--shadow);padding:20px;width:340px;max-width:92vw}
+.modal-box input{width:100%;margin-bottom:10px}
+.auth-tabs{display:flex;gap:6px;background:var(--panel2);border-radius:10px;padding:3px;margin-bottom:14px}
+.auth-tab{flex:1;text-align:center;padding:6px;border-radius:8px;font-size:13px;color:var(--muted);cursor:pointer}
+.auth-tab.active{background:var(--panel);color:var(--txt);box-shadow:0 1px 4px rgba(0,0,0,.12)}
 </style>
 </head>
 <body>
@@ -192,7 +218,36 @@ footer{color:var(--muted);font-size:12px;padding:20px 0 8px;text-align:center}
     <button id="testApi">测试</button>
     <span id="apiHint" class="api-hint"></span>
   </div>
+  <div id="userArea" style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+    <span id="userBadge" style="display:none;font-size:12px;color:var(--muted)"></span>
+    <button id="btnAdmin" class="ghost" style="display:none;padding:6px 12px;font-size:12px">后台管理</button>
+    <button id="btnLogin" class="primary" style="padding:6px 14px;font-size:12px">登录 / 注册</button>
+    <button id="btnLogout" style="display:none;padding:6px 12px;font-size:12px">退出</button>
+  </div>
 </header>
+
+<!-- 登录 / 注册弹层 -->
+<div id="authModal" class="modal" style="display:none">
+  <div class="modal-box">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+      <h3 id="authTitle" style="font-size:17px">登录</h3>
+      <button id="btnAuthClose" class="ghost" style="padding:2px 10px">✕</button>
+    </div>
+    <div class="auth-tabs">
+      <div class="auth-tab active" data-mode="login">登录</div>
+      <div class="auth-tab" data-mode="register">注册</div>
+    </div>
+    <input id="authUsername" placeholder="用户名（2-20 字符）" autocomplete="off">
+    <input id="authPassword" type="password" placeholder="密码（至少 6 位）" autocomplete="off">
+    <input id="authInvite" placeholder="邀请码" autocomplete="off" style="display:none">
+    <div id="authMsg" style="font-size:12px;min-height:16px;color:var(--danger)"></div>
+    <button id="btnAuthSubmit" class="primary" style="width:100%;margin-top:4px">登录</button>
+    <div id="authCredits" style="display:none;margin-top:10px;padding:10px 12px;background:var(--panel2);border-radius:var(--radius-s);font-size:12px;color:var(--muted);line-height:1.8"></div>
+    <div style="margin-top:10px;font-size:12px;color:var(--muted)">
+      <button id="btnChangePwd" class="ghost" style="padding:4px 10px;font-size:12px">修改密码</button>
+    </div>
+  </div>
+</div>
 
 <!-- 工作台视图 -->
 <div id="workbenchView">
@@ -248,7 +303,7 @@ footer{color:var(--muted);font-size:12px;padding:20px 0 8px;text-align:center}
           </div>
           <div class="field">
             <label>生成集数</label>
-            <input id="episodeSelect" placeholder="留空=全部">
+            <input id="episodeSelect" placeholder="留空=断点续跑；填写=重跑指定集">
           </div>
           <div class="field">
             <label>并发数</label>
@@ -278,6 +333,7 @@ footer{color:var(--muted);font-size:12px;padding:20px 0 8px;text-align:center}
         </div>
         <div id="episodeBar" class="episode-bar" style="display:none">
           <span class="cnt" id="episodeCnt"></span>
+          <button id="btnRegenAll" class="ghost" style="display:none" title="重跑本阶段所有已生成集（覆盖当前结果）">全部重跑</button>
           <button id="btnExpandAll" class="ghost">全部展开</button>
           <button id="btnCollapseAll" class="ghost">全部收起</button>
         </div>

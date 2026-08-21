@@ -255,10 +255,12 @@ $("btnAnalyzeText").addEventListener("click", async () => {
   if (!text) { toast("请先粘贴小说文本", true); return; }
   try {
     const r = await post("/api/analyze-text", { text });
-    S.files = [{ name: "text", text, char_count: r.char_count, hanzi_count: r.hanzi_count, chapter_count: r.chapter_count, chapters: r.chapters, order: 1 }];
-    S.currentKey = "text";
+    const nm = r.name || "text";
+    S.files = [{ name: nm, text, char_count: r.char_count, hanzi_count: r.hanzi_count, chapter_count: r.chapter_count, chapters: r.chapters, order: 1 }];
+    S.currentKey = nm;
     renderInfo();
     applyRecommendedEpisodes(r.chapter_count);
+    if (typeof refreshHistory === "function") refreshHistory();
     toast(`解析完成：${r.chapter_count}章 · ${fmtCount(r.char_count)}字符（汉字${fmtCount(r.hanzi_count)}）`);
   } catch (e) { toast(e, true); }
 });
@@ -305,18 +307,28 @@ function fmtCount(n) {
   return (n / 10000).toFixed(1) + "万";
 }
 
-// 解析完成后应用分集默认值与推荐：默认集数 = 章数（上限99）；推荐每集约4章
-function applyRecommendedEpisodes(chapters) {
+// 解析/拆解完成后应用推荐集数：推荐每集约4章；模型输出「## 推荐分集」优先；无章节信息时按字数估算
+function applyRecommendedEpisodes(chapters, modelRec) {
   const el = $("episodeCount");
   if (!el) return;
   const c = Number(chapters) || 0;
-  if (c <= 0) return;
   const max = 99;
-  el.value = Math.min(max, c);
-  const rec = Math.min(max, Math.max(1, Math.ceil(c / 4)));
+  let rec = 0;
+  if (modelRec && Number(modelRec) > 0) {
+    rec = Math.min(max, Math.max(1, Math.round(Number(modelRec))));
+  } else if (c > 0) {
+    rec = Math.min(max, Math.max(1, Math.ceil(c / 4)));
+  } else {
+    // 未识别到章节：按字数估算（约3500字一章，每4章一集），保证始终有推荐值
+    const cur = (S.files || []).find(x => x.name === S.currentKey);
+    const chars = (cur && cur.char_count) || 0;
+    const est = Math.max(1, Math.ceil(chars / 3500));
+    rec = Math.min(max, Math.max(1, Math.ceil(est / 4)));
+  }
+  el.value = rec;
   const recEl = $("epRec");
   if (recEl) recEl.textContent = `推荐${rec}集`;
-  el.title = `共 ${c} 章，默认每章 1 集；推荐 ${rec} 集（每集约 4 章）`;
+  el.title = (c > 0 ? `共 ${c} 章` : "未识别章节") + `；推荐 ${rec} 集（每集约 4 章）`;
 }
 
 $("btnAnalyzeFiles").addEventListener("click", async () => {
@@ -338,6 +350,7 @@ $("btnAnalyzeFiles").addEventListener("click", async () => {
     renderInfo();
     $("btnAnalyzeFiles").disabled = true;
     applyRecommendedEpisodes(r.files.length ? r.files[0].chapter_count : 0);
+    if (typeof refreshHistory === "function") refreshHistory();
     toast(`解析完成：${r.files.length} 个文件，已按文件名自动排序`);
   } catch (e) { toast(e, true); }
 });
@@ -436,6 +449,8 @@ function renderEpisodeTabs() {
   wrap.style.display = "flex";
   bar.style.display = "flex";
   $("episodeCnt").textContent = "共 " + arr.length + " 集";
+  const anyDone = curArr.some(c => c.content && c.content.trim().length > 0);
+  $("btnRegenAll").style.display = (S.stage === "2" || S.stage === "3" || S.stage === "4") && anyDone ? "" : "none";
   wrap.innerHTML = arr.map(e => {
     const no = e.no;
     const curHit = curArr.find(c => c.no === no);
@@ -449,6 +464,7 @@ function renderEpisodeTabs() {
       <div class="ep-head" title="${e.error ? esc(e.error) : "第" + no + "集"}">
         <span class="ep-arrow">▶</span>
         <span class="ep-no">第${no}集</span>${state}
+        ${has ? `<button class="ep-regen" title="重跑第${no}集（覆盖当前结果）">重跑</button>` : ""}
       </div>
       <div class="ep-body"><div class="md">${body}</div></div>
     </div>`;
@@ -460,6 +476,22 @@ function renderEpisodeTabs() {
       S.episode = no;
       renderEpisodeTabs();
     });
+    const regenBtn = item.querySelector(".ep-regen");
+    if (regenBtn) {
+      regenBtn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        const k = getCurrent();
+        if (!k) return;
+        const no = +item.dataset.ep;
+        const stage = S.stage;
+        if (stage === "2") {
+          S.episode = no; // 生成后默认展开被重跑的集
+          await doGenerate(k, "2", no, String(no));
+        } else if (stage === "3" || stage === "4") {
+          await doGenerate(k, stage, no, null);
+        }
+      });
+    }
   });
 }
 // 全部展开 / 全部收起
@@ -473,26 +505,54 @@ function setAllExpanded(v) {
 $("btnExpandAll").addEventListener("click", () => setAllExpanded(true));
 $("btnCollapseAll").addEventListener("click", () => setAllExpanded(false));
 
-$("btnGenerate").addEventListener("click", async () => {
+// 全部重跑：阶段2 一次请求全部集；阶段3/4 逐集串行重跑（失败集隔离）
+$("btnRegenAll").addEventListener("click", async () => {
   const k = getCurrent();
-  if (!k) { toast("请先解析小说来源", true); return; }
-  const api = getApi();
-  if (!api.api_key) { toast("请先填写并保存 API Key", true); return; }
+  if (!k) return;
+  const stage = S.stage;
+  if (stage !== "2" && stage !== "3" && stage !== "4") return;
+  const res = S.results[k];
+  if (!res) return;
+  let arr = toEpisodes(res["stage" + stage]);
+  if (!arr.length && (stage === "3" || stage === "4")) {
+    arr = toEpisodes(res["stage" + (stage === "3" ? "2" : "3")]);
+  }
+  if (!arr.length) { toast("没有可重跑的集", true); return; }
+  const nos = arr.map(e => e.no);
+  if (!confirm(`确认重跑「${STAGE_META[stage].title}」的 ${nos.length} 集？将覆盖现有结果。`)) return;
+  if (stage === "2") {
+    await doGenerate(k, "2", 1, nos.join(","));
+  } else {
+    const failed = [];
+    for (const no of nos) {
+      S.episode = no;
+      const ok = await doGenerate(k, stage, no, null);
+      if (!ok) failed.push(no);
+    }
+    if (failed.length) toast(`重跑完成，第 ${failed.join("、")} 集失败`, true);
+    else toast(`已重跑全部 ${nos.length} 集`);
+  }
+});
 
-  const stage = S.stage === "score" ? "2" : S.stage;
-  const res = ensureResult();
-  const meta = STAGE_META[stage];
+// 生成核心：stage2 支持按集号强制重跑（selectOverride 优先 → 手动填集号 → 断点续跑）
+async function doGenerate(k, stage, no, selectOverride) {
+  const api = getApi();
+  if (!api.api_key) { toast("请先填写并保存 API Key", true); return false; }
+  if (!S.results[k]) S.results[k] = {};
+  const res = S.results[k];
   const f = S.files.find(x => x.name === k);
+  const meta = STAGE_META[stage];
 
   // 依赖检查：前一阶段必须有内容
   if (stage === "1") {
-    if (!f || !f.text) { toast("来源文本为空", true); return; }
-    if (f.fromHistory) { toast("历史记录已含阶段 1 拆解结果，请直接进入阶段 2，或先清空来源重新解析", true); return; }
+    if (!f || !f.text) { toast("来源文本为空", true); return false; }
+    if (f.fromHistory) { toast("该历史记录未保存原文，无法重新拆解；请先清空来源重新解析", true); return false; }
   } else if (stage === "2") {
-    if (!res.stage1) { toast("请先生成阶段 1（拆解）", true); return; }
+    if (!res.stage1) { toast("请先生成阶段 1（拆解）", true); return false; }
+    if (!f || !f.text) { toast("该历史记录未保存原文，无法生成剧本；请先清空来源重新解析", true); return false; }
   } else {
     const prev = getEpisodeContent(res, stage - 1);
-    if (!prev) { toast(`请先生成阶段 ${stage - 1}（当前集）`, true); return; }
+    if (!prev) { toast(`请先生成阶段 ${stage - 1}（当前集）`, true); return false; }
   }
 
   setBusy(true, meta.btn + "中…");
@@ -501,23 +561,33 @@ $("btnGenerate").addEventListener("click", async () => {
     if (stage === "1") {
       body.novel_text = f.text;
     } else if (stage === "2") {
-      // 断点续跑：有任务记录时只请求未完成集；全部已完成则直接跳过
-      const pendExpr = pendingSelectExpr(k);
-      if (pendExpr === "0") {
-        setBusy(false);
-        toast("阶段 2 已全部生成完毕，无需重新生成", false);
-        return;
+      // 重跑指定集：selectOverride（集内「重跑」/「全部重跑」）→ 手动填集号 → 断点续跑只补未完成集
+      let epSel = selectOverride;
+      if (epSel === undefined || epSel === null) {
+        const manualSel = $("episodeSelect").value.trim();
+        if (manualSel) {
+          epSel = manualSel; // 手动填写集号 = 强制重跑这些集（覆盖已生成结果）
+        } else {
+          const pendExpr = pendingSelectExpr(k);
+          if (pendExpr === "0") {
+            setBusy(false);
+            toast("阶段 2 已全部生成；如对结果不满意，可在「生成集数」填集号或点击集内「重跑」强制重生成", false);
+            return false;
+          }
+          epSel = pendExpr !== null ? pendExpr : "";
+        }
       }
       body.context = res.stage1;
       body.novel_text = f.text || "";
       body.episode_count = parseInt($("episodeCount").value || "10", 10) || 10;
-      body.episode_select = pendExpr !== null ? pendExpr : $("episodeSelect").value.trim();
+      body.episode_select = epSel;
       body.tik_duration = 3;
       body.scene_limit = 5;
       body.episode_title = "命运的齿轮";
-      // 前情提要：把已完成的集一起传给后端，补跑时带上上一集剧本上下文，避免前后不衔接
+      // 前情提要：把已完成的集一起传给后端，补跑/重跑时带上上一集剧本上下文，避免前后不衔接
       body.existing_episodes = toEpisodes(res.stage2).filter(e => e.content && e.content.trim()).map(e => ({ no: e.no, content: e.content }));
     } else {
+      S.episode = no || S.episode || 1;
       body.context = getEpisodeContent(res, stage - 1);
       body.tik_duration = 3;
       body.scene_limit = 5;
@@ -525,34 +595,58 @@ $("btnGenerate").addEventListener("click", async () => {
     }
     const r = await post("/api/generate", body);
     if (stage === "2") {
-      // 合并旧集 + 本次返回（本次可能只请求未完成集）
+      // 合并旧集 + 本次返回（本次可能只重跑部分集）
       const newArr = (r.episodes && r.episodes.length) ? r.episodes : [{ no: 1, content: r.content }];
       const oldMap = {};
       toEpisodes(res.stage2).forEach(e => { oldMap[e.no] = e; });
       newArr.forEach(e => { oldMap[e.no] = e; });
       res.stage2 = Object.keys(oldMap).map(Number).sort((a, b) => a - b).map(no => oldMap[no]);
       newArr.forEach(e => markEpisode(k, 2, e.no, (e.content && e.content.trim()) ? "done" : "failed"));
-      S.episode = 1;
-      S.expanded = {}; // 新结果生成后重置折叠状态，默认展开第 1 集
+      S.episode = S.episode || 1; // 保留当前激活集（重跑指定集后默认展开该集）
+      S.expanded = {}; // 新结果生成后重置折叠状态，默认展开当前激活集
       res.score = null; // 剧本更新后旧评分作废
     } else {
-      const no = S.episode || 1;
-      upsertEpisode(res, stage, no, r.content);
+      const no2 = no || S.episode || 1;
+      upsertEpisode(res, stage, no2, r.content);
       markStage(k, stage, "done");
       S.expanded = {};
       res.score = null;
     }
-    if (r.warning) toast(r.warning);
+    if (stage === "1") {
+      // 拆解完成：优先解析模型输出的「## 推荐分集」，否则按每约4章1集计算并填入总集数
+      const f1 = S.files.find(x => x.name === k);
+      let modelRec = 0;
+      // 优先匹配「推荐 N 集 / 推荐集数：N / 建议分 N 集」；再兜底「## 推荐分集」段内的数字
+      let m = (r.content || "").match(/推荐\s*(\d+)\s*集/);
+      if (!m) m = (r.content || "").match(/集数[：:]\s*(\d+)/);
+      if (!m) m = (r.content || "").match(/建议(?:分|划分)?\s*(\d+)\s*集/);
+      if (!m) m = (r.content || "").match(/推荐分集[\s\S]{0,200}?推荐\s*(\d+)/);
+      if (m) modelRec = parseInt(m[1], 10);
+      applyRecommendedEpisodes(f1 ? f1.chapter_count : 0, modelRec);
+      const recTip = ($("epRec").textContent || "").trim();
+      toast((r.warning ? r.warning + "；" : "") + "拆解完成，" + recTip + "已填入总集数，可微调后生成剧本");
+    } else if (r.warning) {
+      toast(r.warning);
+    }
     S.stage = stage;
     renderSteps();
     renderEpisodeTabs();
     renderOutput();
     persistHistory(); // 生成成功后自动写入历史记录（含断点任务状态）
+    return true;
   } catch (e) {
     toast("生成失败：" + e, true);
+    return false;
   } finally {
     setBusy(false);
   }
+}
+
+$("btnGenerate").addEventListener("click", async () => {
+  const k = getCurrent();
+  if (!k) { toast("请先解析小说来源", true); return; }
+  const stage = S.stage === "score" ? "2" : S.stage;
+  await doGenerate(k, stage, S.episode, null);
 });
 
 /* ========== 8. 剧本评分 ========== */
@@ -816,6 +910,7 @@ function buildHistoryPayload() {
       source_name: k === "text" ? "粘贴文本" : k,
       char_count: f.char_count || 0,
       chapter_count: f.chapter_count || 0,
+      source_text: f.text || "",
       results: {
         stage1: res.stage1 || null,
         stage2: res.stage2 || null,
@@ -840,6 +935,10 @@ async function persistHistory() {
 }
 
 async function refreshHistory() {
+  if (!ME) {
+    $("historyList").innerHTML = `<div class="empty" style="padding:8px;font-size:12px">登录后可查看并保存项目记录。</div>`;
+    return;
+  }
   try {
     const r = await post("/api/history/save", { items: buildHistoryPayload() }); // 先把当前会话结果也并入
     renderHistory(r.items || []);
@@ -858,11 +957,12 @@ function renderHistory(items) {
   items.forEach(h => {
     const has = h.has || {};
     const tags = Object.keys(has).filter(s => has[s]).map(s => s === "score" ? "评分" : "阶段" + s.slice(5)).join("·");
-    const resume = buildTaskTag(h);
+    const chips = [["stage1", "拆解"], ["stage2", "剧本"], ["stage3", "分镜"], ["stage4", "提示词"], ["score", "评分"]]
+      .map(([s, label]) => `<span class="stage-chip${has[s] ? " on" : ""}">${has[s] ? "✓ " : ""}${label}</span>`).join("");
     const item = document.createElement("div");
     item.className = "file-item";
     item.style.cssText = "margin-bottom:6px;padding:8px;cursor:pointer;position:relative";
-    item.innerHTML = `<span class="nm" style="flex:1;padding-right:30px">${esc(h.source_name)}<span style="display:block;font-size:11px;color:var(--muted)">${h.chapter_count || 0}章 · ${fmtCount(h.char_count)}字符 · ${esc(tags)} · ${esc(h.updated_at || "")}</span>${resume ? `<span style="display:inline-block;margin-top:4px;font-size:11px;font-weight:600;color:var(--accent)">${resume}</span>` : ""}</span><button class="more" title="更多操作" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:transparent;color:var(--muted);padding:0 6px;font-size:16px;line-height:1;border:none;cursor:pointer">⋯</button><div class="item-menu" style="display:none;position:fixed;left:0;top:0;z-index:50;background:var(--bg);border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.12);padding:4px;min-width:110px"><button class="del" data-key="${esc(h.key)}" title="删除此项目记录" style="display:block;width:100%;text-align:left;background:transparent;color:var(--danger,#e5484d);padding:6px 10px;font-size:12px;border:none;border-radius:6px;cursor:pointer">删除记录</button></div>`;
+    item.innerHTML = `<span class="nm" style="flex:1;padding-right:30px">${esc(h.source_name)}<span style="display:block;font-size:11px;color:var(--muted)">${h.chapter_count || 0}章 · ${fmtCount(h.char_count)}字符 · ${h.has_source ? '<span style="color:var(--accent2)">原文</span> · ' : ""}${esc(tags)} · ${esc(h.updated_at || "")}</span><span class="stage-chips">${chips}</span></span><button class="more" title="更多操作" style="position:absolute;right:6px;top:50%;transform:translateY(-50%);background:transparent;color:var(--muted);padding:0 6px;font-size:16px;line-height:1;border:none;cursor:pointer">⋯</button><div class="item-menu" style="display:none;position:fixed;left:0;top:0;z-index:50;background:var(--bg);border:1px solid var(--line);border-radius:8px;box-shadow:0 4px 14px rgba(0,0,0,.12);padding:4px;min-width:150px"><button class="view" data-key="${esc(h.key)}" title="查看此项目保存的源文件原文" style="display:block;width:100%;text-align:left;background:transparent;color:var(--txt);padding:6px 10px;font-size:12px;border:none;border-radius:6px;cursor:pointer">查看原文</button><button class="del" data-key="${esc(h.key)}" title="删除此项目记录" style="display:block;width:100%;text-align:left;background:transparent;color:var(--danger,#e5484d);padding:6px 10px;font-size:12px;border:none;border-radius:6px;cursor:pointer">删除记录</button></div>`;
     const moreBtn = item.querySelector(".more");
     const menu = item.querySelector(".item-menu");
     const closeMenu = () => { menu.style.display = "none"; };
@@ -872,7 +972,7 @@ function renderHistory(items) {
       document.querySelectorAll(".file-item .item-menu").forEach(m => m.style.display = "none");
       if (show) {
         const r = moreBtn.getBoundingClientRect();
-        const mw = 118, mh = 38;
+        const mw = 150, mh = 78;
         let left = Math.max(6, r.right - mw);
         let top = r.bottom + 6;
         if (top + mh > window.innerHeight) top = Math.max(6, r.top - mh - 6);
@@ -883,6 +983,11 @@ function renderHistory(items) {
     });
     document.addEventListener("click", (ev) => {
       if (!item.contains(ev.target)) closeMenu();
+    });
+    menu.querySelector(".view").addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      closeMenu();
+      viewSource(h.key, h.source_name);
     });
     menu.querySelector(".del").addEventListener("click", async (ev) => {
       ev.stopPropagation();
@@ -909,46 +1014,65 @@ function renderHistory(items) {
   });
 }
 
-// 断点续跑标签：从 task 状态推导"接着做什么"
-function buildTaskTag(h) {
-  const t = h.task || {};
-  const s1 = (t.stage1 || {}).state;
-  const s2 = (t.stage2 || {}).state;
-  const s3 = (t.stage3 || {}).state;
-  const s4 = (t.stage4 || {}).state;
-  const sc = (t.score || {}).state;
-  const eps = (t.stage2 || {}).episodes || {};
-  const vals = Object.values(eps);
-  const doneEps = vals.filter(v => v === "done").length;
-  const failedEps = vals.filter(v => v === "failed").length;
-  const totalEps = vals.length;
-  if (totalEps && !s3 && doneEps < totalEps) {
-    return `▶ 接着做：补剧本 ${doneEps}/${totalEps} 集` + (failedEps ? `（${failedEps} 集失败可重试）` : "");
+// 查看记录原文弹窗（文本查看器）
+async function viewSource(key, name) {
+  try {
+    const r = await post("/api/history/load", { key });
+    const it = r.item;
+    if (!it || !it.source_text) { toast("该记录未保存源文件原文", true); return; }
+    const ov = document.createElement("div");
+    ov.className = "modal-overlay";
+    ov.innerHTML = `
+      <div class="modal">
+        <div class="modal-head">
+          <span class="modal-title">${esc(name || it.source_name)} · 源文件原文</span>
+          <span class="modal-meta">${it.chapter_count || 0}章 · ${fmtCount(it.char_count || it.source_text.length)}字符</span>
+          <button class="modal-close" title="关闭">✕</button>
+        </div>
+        <textarea class="modal-body" readonly spellcheck="false"></textarea>
+        <div class="modal-foot">
+          <span class="modal-foot-info">只读 · 可滚动 · 可选中复制</span>
+          <button class="modal-copy">复制全文</button>
+        </div>
+      </div>`;
+    document.body.appendChild(ov);
+    const ta = ov.querySelector(".modal-body");
+    ta.value = it.source_text;
+    ta.scrollTop = 0;
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    const close = () => { ov.remove(); document.removeEventListener("keydown", onKey); };
+    ov.querySelector(".modal-close").addEventListener("click", close);
+    ov.addEventListener("mousedown", (e) => { if (e.target === ov) close(); });
+    ov.querySelector(".modal-copy").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(it.source_text);
+        toast("已复制全文");
+      } catch (e2) {
+        ta.focus(); ta.select(); document.execCommand("copy");
+        toast("已复制全文");
+      }
+    });
+    document.addEventListener("keydown", onKey);
+  } catch (e) {
+    toast("加载原文失败：" + e, true);
   }
-  if (totalEps && !s3 && failedEps) {
-    return `▶ 接着做：重试失败剧本 ${failedEps} 集`;
-  }
-  if (s1 === "done" && !s2) return "▶ 接着做：生成剧本";
-  if (s2 === "done" && !s3) return "▶ 接着做：生成分镜";
-  if (s3 === "done" && !s4) return "▶ 接着做：生成提示词";
-  if (s4 === "done" && !sc) return "▶ 接着做：剧本评分";
-  return "";
 }
 
+// 断点续跑标签：从 task 状态推导"接着做什么"
 async function loadHistoryItem(key) {
   try {
     const r = await post("/api/history/load", { key });
     const it = r.item;
     if (!it) { toast("记录不存在", true); return; }
-    // 恢复来源占位（不含全文，仅保留元信息，标记 fromHistory 防止误触发阶段1重生成）
+    // 恢复来源：历史记录已保存原文则完整恢复（可重新生成阶段1/2），旧记录无原文仅保留元信息
     if (!S.files.find(x => x.name === it.key)) {
       S.files.push({
         name: it.key,
-        text: "",
+        text: it.source_text || "",
         char_count: it.char_count || 0,
         chapter_count: it.chapter_count || 0,
         order: S.files.length + 1,
-        fromHistory: true
+        fromHistory: !it.source_text
       });
     }
     S.results[it.key] = it.stages || {};
@@ -956,6 +1080,7 @@ async function loadHistoryItem(key) {
     S.currentKey = it.key;
     S.stage = (it.stages && it.stages.stage4) ? "4" : (it.stages && it.stages.stage3) ? "3" : (it.stages && it.stages.stage2) ? "2" : (it.stages && it.stages.stage1) ? "1" : "1";
     renderInfo();
+    applyRecommendedEpisodes(it.chapter_count || 0);
     renderSteps();
     renderOutput();
     toast("已载入历史记录：" + it.source_name);
@@ -965,7 +1090,7 @@ async function loadHistoryItem(key) {
 }
 
 $("btnRefreshHistory").addEventListener("click", refreshHistory);
-refreshHistory(); // 初始化时载入历史
+// 历史列表在 initAuth 完成后由 refreshHistory 加载
 
 let progressTimer = null;
 let currentBatchInfo = null; // 批量生成时的文件级提示，如"文件 2/5（第3章.txt）"
@@ -1020,8 +1145,97 @@ document.querySelectorAll(".step").forEach(el => el.addEventListener("click", ()
   renderOutput();
 }));
 
+/* ========== 12.5 登录 / 注册 / 用户态 ========== */
+let ME = null; // {username, credits, role}
+
+function refreshUserUI() {
+  const badge = $("userBadge"), login = $("btnLogin"), logout = $("btnLogout"), admin = $("btnAdmin");
+  if (ME) {
+    badge.style.display = "inline";
+    badge.textContent = `${ME.username} · ${ME.credits} 分`;
+    login.style.display = "none";
+    logout.style.display = "inline-block";
+    admin.style.display = ME.role === "admin" ? "inline-block" : "none";
+  } else {
+    badge.style.display = "none";
+    login.style.display = "inline-block";
+    logout.style.display = "none";
+    admin.style.display = "none";
+  }
+}
+
+function openAuth(mode) {
+  $("authModal").style.display = "flex";
+  setAuthMode(mode || "login");
+  $("authMsg").textContent = "";
+}
+function closeAuth() { $("authModal").style.display = "none"; }
+function setAuthMode(m) {
+  document.querySelectorAll(".auth-tab").forEach(x => x.classList.toggle("active", x.dataset.mode === m));
+  $("authTitle").textContent = m === "login" ? "登录" : "注册";
+  $("authInvite").style.display = m === "register" ? "block" : "none";
+  $("authCredits").style.display = "none";
+  $("btnAuthSubmit").textContent = m === "login" ? "登录" : "注册";
+}
+
+async function submitAuth() {
+  const mode = document.querySelector(".auth-tab.active").dataset.mode;
+  const body = { username: $("authUsername").value.trim(), password: $("authPassword").value };
+  if (mode === "register") body.invite_code = $("authInvite").value.trim();
+  try {
+    const r = await post(mode === "login" ? "/api/auth/login" : "/api/auth/register", body);
+    ME = r.user;
+    refreshUserUI();
+    closeAuth();
+    toast(mode === "login" ? "登录成功" : "注册成功，已自动登录");
+    refreshHistory();
+    showCreditsInfo();
+  } catch (e) {
+    $("authMsg").textContent = e;
+  }
+}
+
+async function showCreditsInfo() {
+  if (!ME) { $("authCredits").style.display = "none"; return; }
+  $("authCredits").style.display = "block";
+  $("authCredits").innerHTML = `当前积分：<b>${ME.credits}</b><br>阶段1拆解、评分各消耗积分，阶段2按集数计分，阶段3/4按次计分。`;
+}
+
+async function initAuth() {
+  try {
+    const r = await fetch("/api/auth/me").then(x => x.json());
+    ME = r.user || null;
+  } catch (e) { ME = null; }
+  refreshUserUI();
+  if (ME) showCreditsInfo();
+  refreshHistory();
+}
+
+$("btnLogin").addEventListener("click", () => openAuth("login"));
+$("btnLogout").addEventListener("click", async () => {
+  try { await post("/api/auth/logout", {}); } catch (e) { /* 忽略 */ }
+  ME = null;
+  refreshUserUI();
+  refreshHistory();
+  toast("已退出登录");
+});
+$("btnAdmin").addEventListener("click", () => { location.href = "/admin"; });
+$("btnAuthClose").addEventListener("click", closeAuth);
+document.querySelectorAll(".auth-tab").forEach(t => t.addEventListener("click", () => setAuthMode(t.dataset.mode)));
+$("btnAuthSubmit").addEventListener("click", submitAuth);
+$("authModal").addEventListener("click", e => { if (e.target === $("authModal")) closeAuth(); });
+$("btnChangePwd").addEventListener("click", async () => {
+  const oldp = prompt("请输入原密码");
+  if (!oldp) return;
+  const newp = prompt("请输入新密码（至少 6 位）");
+  if (!newp) return;
+  try { await post("/api/auth/change-password", { old_password: oldp, new_password: newp }); toast("密码已修改"); }
+  catch (e) { toast("修改失败：" + e, true); }
+});
+
 /* ========== 13. 初始化 ========== */
 $("providerSel").innerHTML = providerListHtml();
 loadApi();
 renderSteps();
 renderOutput();
+initAuth();

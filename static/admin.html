@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Novel2Drama · 后台管理</title>
+<style>
+:root{
+  --bg:#f5f5f7; --panel:#fff; --panel2:#f2f2f4; --txt:#1d1d1f; --muted:#86868b;
+  --line:#e2e2e6; --accent:#0071e3; --accent2:#34c759; --danger:#e5484d;
+  --shadow:0 2px 10px rgba(0,0,0,.06);
+}
+@media (prefers-color-scheme: dark){
+  :root{ --bg:#1c1c1e; --panel:#2c2c2e; --panel2:#3a3a3c; --txt:#f5f5f7; --muted:#98989d; --line:#444446; --shadow:0 2px 10px rgba(0,0,0,.35); }
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--txt);font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;padding:20px}
+.wrap{max-width:1080px;margin:0 auto}
+.top{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:18px}
+.logo{font-size:18px;font-weight:700}
+.logo .dot{display:inline-block;width:10px;height:10px;border-radius:50%;background:var(--accent);margin-right:8px}
+.top button{padding:7px 16px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--txt);font-size:13px;cursor:pointer}
+.top button:hover{background:var(--panel2)}
+.tabs{display:flex;gap:6px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:4px;margin-bottom:16px}
+.tab{flex:1;text-align:center;padding:9px 0;border-radius:9px;font-size:13px;color:var(--muted);cursor:pointer;user-select:none}
+.tab.active{background:var(--accent);color:#fff;font-weight:600}
+.pane{display:none}
+.pane.active{display:block}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:16px;margin-bottom:16px}
+.card h3{font-size:15px;margin-bottom:12px}
+.card .desc{font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.7}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{border-bottom:1px solid var(--line);padding:9px 8px;text-align:left;vertical-align:middle}
+th{color:var(--muted);font-weight:600;font-size:12px}
+td .btn{padding:4px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel2);color:var(--txt);font-size:12px;cursor:pointer;margin:0 3px 3px 0}
+td .btn:hover{border-color:var(--accent);color:var(--accent)}
+td .btn.danger{color:var(--danger)}
+td .btn.danger:hover{border-color:var(--danger)}
+input,select{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--txt);font-size:13px;margin-bottom:8px}
+input:focus{outline:none;border-color:var(--accent)}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px}
+.primary{background:var(--accent);color:#fff;border:none;border-radius:10px;padding:9px 18px;font-size:13px;cursor:pointer}
+.primary:hover{filter:brightness(1.08)}
+.ghost{padding:9px 16px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:var(--txt);font-size:13px;cursor:pointer}
+.ghost:hover{background:var(--panel2)}
+.badge{display:inline-block;padding:2px 8px;border-radius:6px;font-size:11px;font-weight:600}
+.badge.admin{background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent)}
+.badge.banned{background:color-mix(in srgb,var(--danger) 14%,transparent);color:var(--danger)}
+.badge.on{background:color-mix(in srgb,var(--accent2) 14%,transparent);color:var(--accent2)}
+.badge.off{background:var(--panel2);color:var(--muted)}
+.mono{font-family:Consolas,monospace;font-size:12px;word-break:break-all}
+.toast{position:fixed;bottom:28px;left:50%;transform:translateX(-50%);background:var(--panel);border:1px solid var(--line);box-shadow:var(--shadow);padding:10px 20px;border-radius:12px;font-size:13px;z-index:99;transition:opacity .3s}
+.toast.err{color:var(--danger)}
+.empty{color:var(--muted);font-size:12px;padding:10px 0}
+.sec-title{font-size:13px;font-weight:600;margin:14px 0 8px}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="logo"><span class="dot"></span>Novel2Drama · 后台管理</div>
+    <div style="display:flex;gap:8px">
+      <button id="btnBack">返回工作台</button>
+      <button id="btnLogout">退出登录</button>
+    </div>
+  </div>
+
+  <div class="tabs" id="mainTabs">
+    <div class="tab active" data-pane="users">用户管理</div>
+    <div class="tab" data-pane="invites">邀请码</div>
+    <div class="tab" data-pane="logs">积分流水</div>
+    <div class="tab" data-pane="keys">API Key</div>
+    <div class="tab" data-pane="settings">站点设置</div>
+  </div>
+
+  <!-- 用户管理 -->
+  <div class="pane active" id="pane-users">
+    <div class="card">
+      <h3>用户列表</h3>
+      <div class="desc">可调整积分、封禁/解封、重置密码、删除账号。</div>
+      <table>
+        <thead><tr><th>ID</th><th>用户名</th><th>角色</th><th>积分</th><th>状态</th><th>注册时间</th><th style="min-width:200px">操作</th></tr></thead>
+        <tbody id="userTbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- 邀请码 -->
+  <div class="pane" id="pane-invites">
+    <div class="card">
+      <h3>生成邀请码</h3>
+      <div class="row">
+        <input type="number" id="inviteCount" value="5" min="1" max="100" placeholder="生成数量">
+        <button class="primary" id="btnCreateInvites">生成</button>
+      </div>
+      <div class="sec-title">新生成的邀请码（复制发给朋友）</div>
+      <div id="newCodes" class="mono"></div>
+      <div class="sec-title">邀请码列表</div>
+      <table>
+        <thead><tr><th>邀请码</th><th>创建人</th><th>使用者</th><th>创建时间</th><th>使用时间</th><th>状态</th></tr></thead>
+        <tbody id="inviteTbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- 积分流水 -->
+  <div class="pane" id="pane-logs">
+    <div class="card">
+      <h3>积分流水</h3>
+      <div class="desc">记录注册赠送、生成消耗、管理员调整等全部积分变动。</div>
+      <table>
+        <thead><tr><th>用户</th><th>变动</th><th>原因</th><th>时间</th></tr></thead>
+        <tbody id="logTbody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- API Key -->
+  <div class="pane" id="pane-keys">
+    <div class="card">
+      <h3>服务端 API Key</h3>
+      <div class="desc">集中管理各服务商 Key，前台用户无需再填 Key（也可自行填 Key 覆盖）。Key 仅显示脱敏信息。</div>
+      <table>
+        <thead><tr><th>名称</th><th>API 地址</th><th>模型</th><th>Key</th><th>状态</th><th style="min-width:140px">操作</th></tr></thead>
+        <tbody id="keyTbody"></tbody>
+      </table>
+      <div class="sec-title">新增 / 编辑</div>
+      <div class="row3">
+        <input id="keyName" placeholder="名称（如 DeepSeek 主用）">
+        <input id="keyUrl" placeholder="API 地址 https://api.deepseek.com/v1">
+        <input id="keyModel" placeholder="模型名 deepseek-chat">
+      </div>
+      <input id="keyVal" placeholder="API Key（新增时必填）" style="margin-bottom:10px">
+      <button class="primary" id="btnAddKey">添加 Key</button>
+    </div>
+  </div>
+
+  <!-- 站点设置 -->
+  <div class="pane" id="pane-settings">
+    <div class="card">
+      <h3>站点设置</h3>
+      <div class="desc">保存后立即生效。</div>
+      <div class="kv" id="settingsForm"></div>
+      <div style="margin-top:14px"><button class="primary" id="btnSaveSettings">保存设置</button></div>
+    </div>
+  </div>
+</div>
+
+<script src="admin.js"></script>
+</body>
+</html>

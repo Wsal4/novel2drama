@@ -8,27 +8,36 @@
 
 import base64
 import datetime
+import http.cookies
 import json
 import mimetypes
 import os
+import sys
 import threading
+import time
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
 import analyze
+import db
 from llm import LLMError, chat
 from sop import build_prompt, build_score_prompt
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# 打包成 exe 后：静态资源从 PyInstaller 解压目录读取；数据库写入 exe 同目录（见 db.py）
+if getattr(sys, "frozen", False):
+    BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(sys.executable))
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 STATIC_DIR = os.path.join(BASE_DIR, "static")
 DATA_DIR = os.path.join(BASE_DIR, "data")
-HISTORY_FILE = os.path.join(DATA_DIR, "history.json")
+HISTORY_FILE = os.path.join(DATA_DIR, "history.json")  # 旧版 JSON 历史，仅用于首次导入
 PORT = int(os.environ.get("PORT", "8000"))
-HISTORY_LOCK = threading.Lock()  # history.json 读写互斥（多线程逐集落盘时防止竞态）
+HISTORY_LOCK = threading.Lock()  # 兼容旧锁（db 内部已有写锁，此锁用于导入/清理等一次性操作）
 
 MAX_CONTEXT = 12000  # 阶段2及以上上下文的截断上限（防止超长拆解结果溢出）
+MERGE_MAX_CHARS = 30000  # 阶段1全局合并时送入 LLM 的分块结果上限
 
 # 全局进度状态：生成/评分过程中逐步更新，前端通过 /api/progress 轮询
 PROGRESS = {"running": False, "stage": None, "message": "", "percent": 0}
@@ -38,41 +47,18 @@ def set_progress(stage=None, message="", percent=0, running=True):
     PROGRESS.update(stage=stage, message=message, percent=percent, running=running)
 
 
-# ---------- 生成记录持久化（历史） ----------
-def load_history():
-    if not os.path.isfile(HISTORY_FILE):
-        return []
-    try:
-        with open(HISTORY_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, list) else []
-    except Exception:  # noqa: BLE001
-        return []
+# ---------- 生成记录持久化（历史）：SQLite 薄封装 ----------
+def load_history(owner=None):
+    """兼容旧签名：无 owner 时返回全部（管理端用）"""
+    return db.history_list(owner)
 
 
-def save_history(items):
-    try:
-        os.makedirs(DATA_DIR, exist_ok=True)
-        with open(HISTORY_FILE, "w", encoding="utf-8") as f:
-            json.dump(items, f, ensure_ascii=False, indent=2)
-    except Exception:  # noqa: BLE001
-        pass
+def save_history(items):  # 兼容旧调用（新代码不再直接使用）
+    return items
 
 
 def history_meta(item):
-    """历史记录的列表视图（不含完整 stages 正文，节省流量）"""
-    stages = item.get("stages") or {}
-    return {
-        "key": item.get("key", ""),
-        "source_name": item.get("source_name", ""),
-        "char_count": item.get("char_count", 0),
-        "chapter_count": item.get("chapter_count", 0),
-        "created_at": item.get("created_at", ""),
-        "updated_at": item.get("updated_at", ""),
-        "has": {"stage%d" % i: bool(stages.get("stage%d" % i)) for i in range(1, 5)} | {"score": bool(stages.get("score"))},
-        "task": item.get("task") or {},
-        "owner": item.get("owner", "admin"),
-    }
+    return item
 
 
 def task_summary(task):
@@ -99,67 +85,26 @@ def task_summary(task):
     return out
 
 
-def upsert_history(items):
-    """按 key 覆盖式保存多条记录，返回最新列表视图（updated_at 倒序）
-
-    task 字段：请求显式携带 task 时覆盖保存；未携带时保留历史 task（断点状态不因普通保存而丢失）。
-    """
-    now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    with HISTORY_LOCK:
-        hist = load_history()
-        by_key = {h.get("key"): h for h in hist}
-        for it in items:
-            key = it.get("key", "")
-            if not key:
-                continue
-            old = by_key.get(key)
-            if not old:
-                old = {"key": key, "created_at": now}
-            old["source_name"] = it.get("source_name", key)
-            old["char_count"] = it.get("char_count", 0)
-            old["chapter_count"] = it.get("chapter_count", 0)
-            old["updated_at"] = now
-            old["stages"] = it.get("results") or {}
-            if "task" in it:
-                old["task"] = it.get("task") or {}
-            by_key[key] = old
-        hist = sorted(by_key.values(), key=lambda x: x.get("updated_at", ""), reverse=True)
-        save_history(hist)
-    return [history_meta(h) for h in hist]
+def upsert_history(items, owner="admin"):
+    return db.history_upsert(owner, items)
 
 
-def _checkpoint_stage2(gen_key, gen_source, gen_task, episodes_map, ep_no, ep_state):
-    """阶段2 逐集断点落盘：更新 stages.stage2（保留历史已完成集）与 task.stage2.episodes"""
-    with HISTORY_LOCK:
-        hist = load_history()
-        by_key = {h.get("key"): h for h in hist}
-        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        old = by_key.get(gen_key)
-        if not old:
-            old = {"key": gen_key, "created_at": now}
-        old["source_name"] = gen_source
-        old["updated_at"] = now
-        stages = old.get("stages") or {}
-        # 合并旧集结果（本次请求只覆盖请求范围内的集，其余保留）
-        old_eps = stages.get("stage2")
-        if isinstance(old_eps, list):
-            old_map = {e.get("no"): e for e in old_eps if e.get("no")}
-        else:
-            old_map = {}
-        old_map.update(episodes_map)
-        stages["stage2"] = [old_map[n] for n in sorted(old_map)]
-        old["stages"] = stages
-        # 合并任务状态
-        t = dict(gen_task or {})
-        st2 = dict(t.get("stage2") or {})
-        eps_task = dict(st2.get("episodes") or {})
-        eps_task[ep_no] = ep_state
-        st2["episodes"] = eps_task
-        t["stage2"] = st2
-        old["task"] = t
-        by_key[gen_key] = old
-        hist = sorted(by_key.values(), key=lambda x: x.get("updated_at", ""), reverse=True)
-        save_history(hist)
+def unique_source_name(owner, base, occupied=None):
+    """记录名去重：历史中已存在同名记录时追加日期后缀；仍冲突则精确到时分秒。occupied 用于同一批内去重。"""
+    occupied = occupied or set()
+    if owner and db.history_exists(owner, base) or base in occupied:
+        cand = base + "_" + datetime.datetime.now().strftime("%Y%m%d")
+        if (not owner or not db.history_exists(owner, cand)) and cand not in occupied:
+            return cand
+        cand2 = cand + "_" + datetime.datetime.now().strftime("%H%M%S")
+        while cand2 in occupied:
+            cand2 += "_x"
+        return cand2
+    return base
+
+
+def _checkpoint_stage2(gen_key, gen_source, gen_task, episodes_map, ep_no, ep_state, owner="admin"):
+    db.history_checkpoint_stage2(owner, gen_key, gen_source, episodes_map, ep_no, ep_state)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -185,10 +130,47 @@ class Handler(BaseHTTPRequestHandler):
         with open(path, "rb") as f:
             self._send(200, f.read(), ctype)
 
+    # ---------- 认证辅助 ----------
+    def _cookie_token(self):
+        raw = self.headers.get("Cookie") or ""
+        try:
+            c = http.cookies.SimpleCookie(raw)
+            m = c.get("n2d_token")
+            return m.value if m else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _current_user(self):
+        return db.get_session_user(self._cookie_token())
+
+    def _require_user(self):
+        u = self._current_user()
+        if not u:
+            self._send(401, json.dumps({"error": "需要登录后使用", "code": "login_required"}, ensure_ascii=False))
+            return None
+        if u["banned"]:
+            self._send(403, json.dumps({"error": "账号已被封禁", "code": "banned"}, ensure_ascii=False))
+            return None
+        return u
+
+    def _require_admin(self):
+        u = self._require_user()
+        if not u:
+            return None
+        if u["role"] != "admin":
+            self._send(403, json.dumps({"error": "需要管理员权限", "code": "forbidden"}, ensure_ascii=False))
+            return None
+        return u
+
+    def _auth_cookie_header(self, token):
+        return "n2d_token=%s; Path=/; HttpOnly; Max-Age=%d" % (token, 7 * 24 * 3600)
+
     def do_GET(self):
         path = urlparse(self.path).path
         if path in ("/", "/index.html"):
             self._serve_file(os.path.join(STATIC_DIR, "index.html"), "text/html; charset=utf-8")
+        elif path == "/admin":
+            self._serve_file(os.path.join(STATIC_DIR, "admin.html"), "text/html; charset=utf-8")
         elif path.startswith("/static/"):
             rel = path[len("/static/"):]
             ctype = mimetypes.guess_type(rel)[0] or "application/octet-stream"
@@ -197,8 +179,20 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_file(os.path.join(STATIC_DIR, rel), ctype)
         elif path == "/api/progress":
             self._handle_progress()
+        elif path == "/api/auth/me":
+            self._handle_auth_me()
         elif path == "/api/history":
             self._handle_history_list()
+        elif path == "/api/admin/users":
+            self._handle_admin_users()
+        elif path == "/api/admin/invites":
+            self._handle_admin_invites()
+        elif path == "/api/admin/logs":
+            self._handle_admin_logs()
+        elif path == "/api/admin/keys":
+            self._handle_admin_keys()
+        elif path == "/api/admin/settings":
+            self._handle_admin_settings()
         else:
             self._send(404, json.dumps({"error": "not found"}))
 
@@ -220,6 +214,22 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_history_load()
         elif path == "/api/history/delete":
             self._handle_history_delete()
+        elif path == "/api/auth/register":
+            self._handle_auth_register()
+        elif path == "/api/auth/login":
+            self._handle_auth_login()
+        elif path == "/api/auth/logout":
+            self._handle_auth_logout()
+        elif path == "/api/auth/change-password":
+            self._handle_auth_change_password()
+        elif path == "/api/admin/users":
+            self._handle_admin_users_post()
+        elif path == "/api/admin/invites":
+            self._handle_admin_invites_post()
+        elif path == "/api/admin/keys":
+            self._handle_admin_keys_post()
+        elif path == "/api/admin/settings":
+            self._handle_admin_settings_post()
         else:
             self._send(404, json.dumps({"error": "not found"}))
 
@@ -237,29 +247,49 @@ class Handler(BaseHTTPRequestHandler):
         if len(files) > analyze.MAX_FILES:
             self._send(400, json.dumps({"error": "单次最多 %d 个文件" % analyze.MAX_FILES}))
             return
-        items = []
+        parsed = []
         for f in files:
-            name = f.get("name", "unnamed")
+            orig = f.get("name", "unnamed")
             try:
                 raw = base64.b64decode(f.get("base64", ""))
-                text = analyze.parse_file(name, raw)
+                text = analyze.parse_file(orig, raw)
             except Exception as e:  # noqa: BLE001
-                self._send(400, json.dumps({"error": "文件解析失败 [%s]: %s" % (name, e)}, ensure_ascii=False))
+                self._send(400, json.dumps({"error": "文件解析失败 [%s]: %s" % (orig, e)}, ensure_ascii=False))
                 return
             chapters = analyze.detect_chapters(text)
             char_count, hanzi_count = analyze.count_text(text)
-            items.append({
-                "name": name,
-                "text": text,
-                "char_count": char_count,
-                "hanzi_count": hanzi_count,
-                "chapter_count": len(chapters),
+            parsed.append({
+                "orig": orig, "text": text, "char_count": char_count,
+                "hanzi_count": hanzi_count, "chapter_count": len(chapters),
                 "chapters": [{"no": no, "title": title} for no, title, _, _ in chapters],
             })
         # 自动识别顺序：按文件名自然排序（数字感知）
-        items.sort(key=lambda x: analyze.natural_key(x["name"]))
-        for i, it in enumerate(items, 1):
-            it["order"] = i
+        parsed.sort(key=lambda x: analyze.natural_key(x["orig"]))
+        # 记录名去重：历史/同批重名时追加日期后缀
+        user = self._current_user()
+        owner = user["username"] if user else None
+        items = []
+        occupied = set()
+        records = []
+        for i, it in enumerate(parsed, 1):
+            if owner:
+                uniq = unique_source_name(owner, it["orig"], occupied)
+                occupied.add(uniq)
+            else:
+                uniq = it["orig"]
+            items.append({
+                "name": uniq, "key": uniq, "text": it["text"],
+                "char_count": it["char_count"], "hanzi_count": it["hanzi_count"],
+                "chapter_count": it["chapter_count"], "chapters": it["chapters"],
+                "order": i,
+            })
+            records.append({
+                "key": uniq, "source_name": uniq, "char_count": it["char_count"],
+                "chapter_count": it["chapter_count"], "source_text": it["text"],
+                "results": {}, "task": {},
+            })
+        if owner and records:
+            db.history_upsert(owner, records)
         self._send(200, json.dumps({"files": items}, ensure_ascii=False))
 
     # ---------- 文本分析：字数不限，自动识别章节 ----------
@@ -275,7 +305,17 @@ class Handler(BaseHTTPRequestHandler):
             return
         chapters = analyze.detect_chapters(text)
         char_count, hanzi_count = analyze.count_text(text)
+        user = self._current_user()
+        name = "text"
+        if user:
+            name = unique_source_name(user["username"], "text")
+            db.history_upsert(user["username"], [{
+                "key": name, "source_name": name, "char_count": char_count,
+                "chapter_count": len(chapters), "source_text": text,
+                "results": {}, "task": {},
+            }])
         self._send(200, json.dumps({
+            "name": name,
             "char_count": char_count,
             "hanzi_count": hanzi_count,
             "chapter_count": len(chapters),
@@ -284,6 +324,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- 生成：阶段1自动分块，长文本自动合并 ----------
     def _handle_generate(self):
+        user = self._require_user()
+        if not user:
+            return
         try:
             body = self._read_json()
         except Exception as e:  # noqa: BLE001
@@ -300,14 +343,40 @@ class Handler(BaseHTTPRequestHandler):
         gen_source = body.get("source_name") or gen_key
         gen_task = body.get("task") or {}
 
+        settings = db.get_settings()
         api = body.get("api") or {}
         base_url = api.get("base_url") or os.environ.get("LLM_BASE_URL", "https://api.deepseek.com/v1")
         api_key = api.get("api_key") or os.environ.get("LLM_API_KEY", "")
         model = api.get("model") or os.environ.get("LLM_MODEL", "deepseek-chat")
 
+        # 用户未自填 Key 时使用服务端集中配置的默认 Key
         if not api_key:
-            self._send(400, json.dumps({"error": "请先在右上角填写 API Key"}))
+            srv = db.default_api_key()
+            if srv:
+                base_url, api_key, model = srv["base_url"], srv["api_key"], srv["model"]
+
+        if not api_key:
+            self._send(400, json.dumps({"error": "未配置 API Key：请在后台管理中配置，或在右上角自行填写"}))
             return
+        if not base_url or not model:
+            self._send(400, json.dumps({"error": "API 地址或模型名不能为空"}))
+            return
+
+        def charge(cost, reason):
+            if settings.get("enable_credits", "0") != "1":
+                return True
+            if cost <= 0:
+                return True
+            if not db.charge_credits(user["id"], cost, reason):
+                self._send(402, json.dumps({
+                    "error": "积分不足（需要 %d 分，当前 %d 分）" % (cost, user["credits"]),
+                    "code": "no_credits",
+                    "need": cost,
+                    "credits": user["credits"],
+                }, ensure_ascii=False))
+                return False
+            user["credits"] = db.get_user_by_id(user["id"])["credits"]
+            return True
 
         def call(prompt):
             messages = [
@@ -324,6 +393,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not text:
                     set_progress(running=False)
                     self._send(400, json.dumps({"error": "请提供小说文本"}))
+                    return
+                if not charge(int(settings.get("cost_stage1", "2")), "阶段1拆解"):
                     return
                 chunks = analyze.chunk_text(text)
                 total = len(chunks)
@@ -353,9 +424,21 @@ class Handler(BaseHTTPRequestHandler):
                     for i in failed:
                         set_progress(stage=stage, message="阶段1 拆解 · 重试分块 %d/%d" % (i, total), percent=int(20 + i / total * 75))
                         parts[i - 1] = call(build_prompt("1", {"novel_text": chunks[i - 1]}))
-                    content = "\n\n---\n\n".join("### 分块 %d/%d\n\n%s" % (i, total, parts[i - 1]) for i in range(1, total + 1))
-                    warning = "文本较长，已自动切为 %d 块拆解并合并" % total
-                    set_progress(stage=stage, message="阶段1 拆解完成（%d 块已合并）" % total, percent=100)
+                    raw_parts = "\n\n---\n\n".join("### 分块 %d/%d\n\n%s" % (i, total, parts[i - 1]) for i in range(1, total + 1))
+                    # 全局合并：把各分块的局部拆解按同一框架聚合为一份全局四要素，并给出推荐分集；失败则保留分块拼接
+                    set_progress(stage=stage, message="阶段1 汇总全局拆解…", percent=97)
+                    try:
+                        chapter_count = len(analyze.detect_chapters(text))
+                        merged = call(build_prompt("1m", {
+                            "chunk_results": raw_parts[:MERGE_MAX_CHARS],
+                            "chapter_count": chapter_count,
+                        })).strip()
+                        content = merged if merged else raw_parts
+                        warning = "文本较长，已切为 %d 块拆解并汇总为一份全局拆解" % total
+                    except LLMError:
+                        content = raw_parts
+                        warning = "文本较长，已切为 %d 块拆解并合并；全局汇总失败，已保留分块结果" % total
+                    set_progress(stage=stage, message="阶段1 拆解完成（%d 块已汇总）" % total, percent=100)
             else:
                 context = body.get("context") or ""
                 if len(context) > MAX_CONTEXT:
@@ -378,6 +461,8 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     selected = analyze.parse_episode_select(episode_select, len(eps))
                     total = len(selected)
+                    if not charge(int(settings.get("cost_stage2_per_ep", "2")) * total, "阶段2剧本 ×%d集" % total):
+                        return
                     try:
                         concurrency = int(body.get("concurrency") or 3)
                     except (TypeError, ValueError):
@@ -440,7 +525,7 @@ class Handler(BaseHTTPRequestHandler):
                             set_progress(stage=stage, message="阶段2 剧本 · 完成 %d/%d 集" % (done_cnt, total), percent=int(10 + done_cnt / total * 85))
                             if gen_key:
                                 # 断点续跑：每完成一集立即落盘（结果 + 任务状态），崩溃/重启不丢已完成集
-                                _checkpoint_stage2(gen_key, gen_source, gen_task, episodes_map, ep_no, ep_state)
+                                _checkpoint_stage2(gen_key, gen_source, gen_task, episodes_map, ep_no, ep_state, owner=user["username"])
                     episodes = [episodes_map[ep_no] for ep_no, _ in tasks]
                     failed_eps = [e["no"] for e in episodes if e.get("error")]
                     if failed_eps:
@@ -452,6 +537,9 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, json.dumps(resp, ensure_ascii=False))
                     return
 
+                cost_key = {"2": "cost_stage2_per_ep", "3": "cost_stage3", "4": "cost_stage4"}[stage]
+                if not charge(int(settings.get(cost_key, "1")), "阶段%s生成" % stage):
+                    return
                 set_progress(stage=stage, message="正在生成阶段 %s（%s）…" % (stage, stage_names.get(stage, "")), percent=20)
                 content = call(build_prompt(stage, dict(body, context=context)))
                 set_progress(stage=stage, message="阶段 %s 生成完成" % stage, percent=100)
@@ -469,6 +557,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- 剧本评分 ----------
     def _handle_score(self):
+        user = self._require_user()
+        if not user:
+            return
         try:
             body = self._read_json()
         except Exception as e:  # noqa: BLE001
@@ -480,13 +571,28 @@ class Handler(BaseHTTPRequestHandler):
             self._send(400, json.dumps({"error": "剧本内容为空"}))
             return
 
+        settings = db.get_settings()
+        cost = int(settings.get("cost_score", "1"))
+        if cost > 0 and not db.charge_credits(user["id"], cost, "剧本评分"):
+            u = db.get_user_by_id(user["id"])
+            self._send(402, json.dumps({
+                "error": "积分不足（需要 %d 分，当前 %d 分）" % (cost, u["credits"]),
+                "code": "no_credits", "need": cost, "credits": u["credits"],
+            }, ensure_ascii=False))
+            return
+
         api = body.get("api") or {}
         base_url = api.get("base_url") or os.environ.get("LLM_BASE_URL", "https://api.deepseek.com/v1")
         api_key = api.get("api_key") or os.environ.get("LLM_API_KEY", "")
         model = api.get("model") or os.environ.get("LLM_MODEL", "deepseek-chat")
 
         if not api_key:
-            self._send(400, json.dumps({"error": "请先在右上角填写 API Key"}))
+            srv = db.default_api_key()
+            if srv:
+                base_url, api_key, model = srv["base_url"], srv["api_key"], srv["model"]
+
+        if not api_key:
+            self._send(400, json.dumps({"error": "未配置 API Key：请在后台管理中配置，或在右上角自行填写"}))
             return
 
         try:
@@ -505,55 +611,76 @@ class Handler(BaseHTTPRequestHandler):
             set_progress(running=False)
             self._send(500, json.dumps({"error": "服务器错误: " + str(e)}, ensure_ascii=False))
 
-    # ---------- 生成记录（历史）持久化 ----------
+    # ---------- 生成记录（历史）持久化：按登录用户隔离 ----------
     def _handle_history_list(self):
-        hist = load_history()
-        self._send(200, json.dumps({"items": [history_meta(h) for h in hist]}, ensure_ascii=False))
+        u = self._current_user()
+        owner = u["username"] if u else "__guest__"
+        hist = db.history_list(owner)
+        self._send(200, json.dumps({"items": hist}, ensure_ascii=False))
 
     def _handle_history_save(self):
+        user = self._require_user()
+        if not user:
+            return
         try:
             body = self._read_json()
         except Exception as e:  # noqa: BLE001
             self._send(400, json.dumps({"error": "bad request: " + str(e)}, ensure_ascii=False))
             return
         items = body.get("items") or []
-        metas = upsert_history(items)
+        metas = db.history_upsert(user["username"], items)
         self._send(200, json.dumps({"items": metas}, ensure_ascii=False))
 
     def _handle_history_load(self):
+        user = self._require_user()
+        if not user:
+            return
         try:
             body = self._read_json()
         except Exception as e:  # noqa: BLE001
             self._send(400, json.dumps({"error": "bad request: " + str(e)}, ensure_ascii=False))
             return
         key = body.get("key", "")
-        item = next((h for h in load_history() if h.get("key") == key), None)
-        if not item:
+        item = db.history_get(key)
+        if not item or item["owner"] != user["username"]:
             self._send(200, json.dumps({"item": None}, ensure_ascii=False))
             return
+        stages = {}
+        try:
+            stages = json.loads(item["stages"]) if item["stages"] else {}
+        except Exception:  # noqa: BLE001
+            stages = {}
+        task = {}
+        try:
+            task = json.loads(item["task"]) if item["task"] else {}
+        except Exception:  # noqa: BLE001
+            task = {}
         self._send(200, json.dumps({
             "item": {
-                "key": item.get("key", ""),
-                "source_name": item.get("source_name", ""),
-                "char_count": item.get("char_count", 0),
-                "chapter_count": item.get("chapter_count", 0),
-                "created_at": item.get("created_at", ""),
-                "updated_at": item.get("updated_at", ""),
-                "stages": item.get("stages") or {},
-                "task": item.get("task") or {},
+                "key": item["key"],
+                "source_name": item["source_name"] or "",
+                "char_count": item["char_count"] or 0,
+                "chapter_count": item["chapter_count"] or 0,
+                "source_text": item["source_text"] or "",
+                "created_at": item["created_at"] or "",
+                "updated_at": item["updated_at"] or "",
+                "stages": stages,
+                "task": task,
             }
         }, ensure_ascii=False))
 
     def _handle_history_delete(self):
+        user = self._require_user()
+        if not user:
+            return
         try:
             body = self._read_json()
         except Exception as e:  # noqa: BLE001
             self._send(400, json.dumps({"error": "bad request: " + str(e)}, ensure_ascii=False))
             return
         key = body.get("key", "")
-        hist = [h for h in load_history() if h.get("key") != key]
-        save_history(hist)
-        self._send(200, json.dumps({"items": [history_meta(h) for h in hist]}, ensure_ascii=False))
+        db.history_delete(key, owner=user["username"])
+        self._send(200, json.dumps({"items": db.history_list(user["username"])}, ensure_ascii=False))
 
     # ---------- 查询生成进度 ----------
     def _handle_progress(self):
@@ -561,6 +688,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- 测试 API Key 是否可用 ----------
     def _handle_test_key(self):
+        user = self._require_user()
+        if not user:
+            return
         try:
             body = self._read_json()
         except Exception as e:  # noqa: BLE001
@@ -571,6 +701,12 @@ class Handler(BaseHTTPRequestHandler):
         base_url = api.get("base_url") or os.environ.get("LLM_BASE_URL", "https://api.deepseek.com/v1")
         api_key = api.get("api_key") or os.environ.get("LLM_API_KEY", "")
         model = api.get("model") or os.environ.get("LLM_MODEL", "deepseek-chat")
+
+        # 未自填 Key 时测服务端默认 Key
+        if not api_key:
+            srv = db.default_api_key()
+            if srv:
+                base_url, api_key, model = srv["base_url"], srv["api_key"], srv["model"]
 
         if not api_key:
             self._send(400, json.dumps({"error": "API Key 为空"}))
@@ -596,15 +732,260 @@ class Handler(BaseHTTPRequestHandler):
             set_progress(running=False)
             self._send(200, json.dumps({"ok": False, "error": "服务器错误: " + str(e)}, ensure_ascii=False))
 
+    # ---------- 认证：注册 / 登录 / 登出 / 当前用户 / 改密 ----------
+    def _handle_auth_me(self):
+        u = self._current_user()
+        if not u:
+            self._send(200, json.dumps({"user": None}, ensure_ascii=False))
+            return
+        self._send(200, json.dumps({"user": db.public_user(u)}, ensure_ascii=False))
+
+    def _send_with_cookie(self, data, token=None, clear=False):
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        if clear:
+            self.send_header("Set-Cookie", "n2d_token=; Path=/; HttpOnly; Max-Age=0")
+        elif token:
+            self.send_header("Set-Cookie", self._auth_cookie_header(token))
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _handle_auth_register(self):
+        settings = db.get_settings()
+        if settings.get("register_open", "1") != "1":
+            self._send(403, json.dumps({"error": "注册已关闭，请联系管理员"}, ensure_ascii=False))
+            return
+        try:
+            body = self._read_json()
+        except Exception:  # noqa: BLE001
+            self._send(400, json.dumps({"error": "bad request"}, ensure_ascii=False))
+            return
+        username = (body.get("username") or "").strip()
+        password = body.get("password") or ""
+        invite_code = (body.get("invite_code") or "").strip()
+        if len(username) < 2 or len(username) > 20:
+            self._send(400, json.dumps({"error": "用户名长度需 2-20 字符"}))
+            return
+        if len(password) < 6:
+            self._send(400, json.dumps({"error": "密码至少 6 位"}))
+            return
+        if db.get_user_by_name(username):
+            self._send(400, json.dumps({"error": "用户名已存在"}))
+            return
+        u = db.create_user(username, password, role="user")
+        if not u:
+            self._send(400, json.dumps({"error": "用户名已存在"}))
+            return
+        if settings.get("invite_required", "1") == "1":
+            if not db.use_invite(invite_code, u["id"]):
+                db._exec("DELETE FROM users WHERE id = ?", (u["id"],))
+                self._send(400, json.dumps({"error": "邀请码无效或已被使用"}))
+                return
+        rc = int(settings.get("register_credits", "20") or 20)
+        if rc > 0:
+            db.add_credits(u["id"], rc, "注册赠送")
+        u = db.get_user_by_id(u["id"])
+        token = db.create_session(u["id"])
+        self._send_with_cookie({"ok": True, "user": db.public_user(u)}, token=token)
+
+    def _handle_auth_login(self):
+        try:
+            body = self._read_json()
+        except Exception:  # noqa: BLE001
+            self._send(400, json.dumps({"error": "bad request"}, ensure_ascii=False))
+            return
+        username = (body.get("username") or "").strip()
+        password = body.get("password") or ""
+        u = db.get_user_by_name(username)
+        if not u or not db.verify_password(password, u["password_hash"]):
+            self._send(401, json.dumps({"error": "用户名或密码错误"}))
+            return
+        if u["banned"]:
+            self._send(403, json.dumps({"error": "账号已被封禁"}))
+            return
+        token = db.create_session(u["id"])
+        self._send_with_cookie({"ok": True, "user": db.public_user(u)}, token=token)
+
+    def _handle_auth_logout(self):
+        db.delete_session(self._cookie_token() or "")
+        self._send_with_cookie({"ok": True}, clear=True)
+
+    def _handle_auth_change_password(self):
+        user = self._require_user()
+        if not user:
+            return
+        try:
+            body = self._read_json()
+        except Exception:  # noqa: BLE001
+            self._send(400, json.dumps({"error": "bad request"}, ensure_ascii=False))
+            return
+        old = body.get("old_password") or ""
+        new = body.get("new_password") or ""
+        if not db.verify_password(old, user["password_hash"]):
+            self._send(400, json.dumps({"error": "原密码错误"}))
+            return
+        if len(new) < 6:
+            self._send(400, json.dumps({"error": "新密码至少 6 位"}))
+            return
+        db.set_user_password(user["id"], new)
+        self._send(200, json.dumps({"ok": True}, ensure_ascii=False))
+
+    # ---------- 后台管理：用户 / 邀请码 / 积分流水 / API Key / 站点设置 ----------
+    def _handle_admin_users(self):
+        admin = self._require_admin()
+        if not admin:
+            return
+        self._send(200, json.dumps({"users": [db.public_user(u) for u in db.list_users()]}, ensure_ascii=False))
+
+    def _handle_admin_users_post(self):
+        admin = self._require_admin()
+        if not admin:
+            return
+        try:
+            body = self._read_json()
+        except Exception:  # noqa: BLE001
+            self._send(400, json.dumps({"error": "bad request"}, ensure_ascii=False))
+            return
+        action = body.get("action", "")
+        uid = int(body.get("user_id") or 0)
+        if action == "set_credits":
+            db.set_user_credits(uid, int(body.get("credits") or 0), body.get("reason") or "管理员调整")
+        elif action == "ban":
+            db.set_user_banned(uid, True)
+        elif action == "unban":
+            db.set_user_banned(uid, False)
+        elif action == "set_password":
+            db.set_user_password(uid, body.get("password") or "")
+        elif action == "delete":
+            db.delete_user(uid)
+        else:
+            self._send(400, json.dumps({"error": "未知操作"}, ensure_ascii=False))
+            return
+        self._send(200, json.dumps({"users": [db.public_user(u) for u in db.list_users()]}, ensure_ascii=False))
+
+    def _handle_admin_invites(self):
+        admin = self._require_admin()
+        if not admin:
+            return
+        self._send(200, json.dumps({"invites": db.list_invites()}, ensure_ascii=False))
+
+    def _handle_admin_invites_post(self):
+        admin = self._require_admin()
+        if not admin:
+            return
+        try:
+            body = self._read_json()
+        except Exception:  # noqa: BLE001
+            self._send(400, json.dumps({"error": "bad request"}, ensure_ascii=False))
+            return
+        action = body.get("action", "")
+        if action == "create":
+            codes = db.create_invite(admin["id"], int(body.get("count") or 1))
+            self._send(200, json.dumps({"codes": codes, "invites": db.list_invites()}, ensure_ascii=False))
+            return
+        self._send(400, json.dumps({"error": "未知操作"}, ensure_ascii=False))
+
+    def _handle_admin_logs(self):
+        admin = self._require_admin()
+        if not admin:
+            return
+        self._send(200, json.dumps({"logs": db.credits_logs()}, ensure_ascii=False))
+
+    def _mask_keys(self, keys):
+        for k in keys:
+            kk = k["api_key"] or ""
+            k["api_key_masked"] = (kk[:6] + "..." + kk[-4:]) if len(kk) > 12 else "***"
+            k["api_key"] = ""
+        return keys
+
+    def _handle_admin_keys(self):
+        admin = self._require_admin()
+        if not admin:
+            return
+        self._send(200, json.dumps({"keys": self._mask_keys(db.list_api_keys())}, ensure_ascii=False))
+
+    def _handle_admin_keys_post(self):
+        admin = self._require_admin()
+        if not admin:
+            return
+        try:
+            body = self._read_json()
+        except Exception:  # noqa: BLE001
+            self._send(400, json.dumps({"error": "bad request"}, ensure_ascii=False))
+            return
+        action = body.get("action", "")
+        if action == "add":
+            name = (body.get("name") or "默认").strip()
+            base_url = (body.get("base_url") or "").strip()
+            api_key = (body.get("api_key") or "").strip()
+            model = (body.get("model") or "").strip()
+            if not base_url or not api_key or not model:
+                self._send(400, json.dumps({"error": "地址 / Key / 模型不能为空"}))
+                return
+            db.add_api_key(name, base_url, api_key, model)
+        elif action == "enable":
+            db.set_api_key_enabled(int(body.get("key_id") or 0), True)
+        elif action == "disable":
+            db.set_api_key_enabled(int(body.get("key_id") or 0), False)
+        elif action == "delete":
+            db.delete_api_key(int(body.get("key_id") or 0))
+        else:
+            self._send(400, json.dumps({"error": "未知操作"}, ensure_ascii=False))
+            return
+        self._send(200, json.dumps({"keys": self._mask_keys(db.list_api_keys())}, ensure_ascii=False))
+
+    def _handle_admin_settings(self):
+        admin = self._require_admin()
+        if not admin:
+            return
+        self._send(200, json.dumps({"settings": db.get_settings()}, ensure_ascii=False))
+
+    def _handle_admin_settings_post(self):
+        admin = self._require_admin()
+        if not admin:
+            return
+        try:
+            body = self._read_json()
+        except Exception:  # noqa: BLE001
+            self._send(400, json.dumps({"error": "bad request"}, ensure_ascii=False))
+            return
+        db.set_settings(body.get("settings") or {})
+        self._send(200, json.dumps({"settings": db.get_settings()}, ensure_ascii=False))
+
+
+def start_server():
+    """启动 HTTP 服务（后台线程），返回 httpd 实例。供桌面端同进程调用。"""
+    db.init_db()  # 建表 + 默认管理员 + 默认设置
+    httpd = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd
+
+
+def stop_server(httpd):
+    """停止由 start_server 启动的服务。"""
+    if httpd is None:
+        return
+    try:
+        httpd.shutdown()
+        httpd.server_close()
+    except Exception:  # noqa: BLE001
+        pass
+
 
 def main():
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    httpd = start_server()
     url = "http://127.0.0.1:%d" % PORT
     print("Novel2Drama 已启动: %s" % url)
-    threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    # 桌面管理端启动服务时设置 N2D_NO_BROWSER=1，避免自动弹出浏览器
+    if os.environ.get("N2D_NO_BROWSER") != "1":
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     try:
-        server.serve_forever()
+        while True:
+            time.sleep(3600)
     except KeyboardInterrupt:
+        stop_server(httpd)
         print("\n已退出")
 
 
