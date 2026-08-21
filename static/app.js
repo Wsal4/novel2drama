@@ -1155,7 +1155,7 @@ function refreshUserUI() {
     badge.textContent = `${ME.username} · ${ME.credits} 分`;
     login.style.display = "none";
     logout.style.display = "inline-block";
-    admin.style.display = ME.role === "admin" ? "inline-block" : "none";
+    admin.style.display = "inline-block";
   } else {
     badge.style.display = "none";
     login.style.display = "inline-block";

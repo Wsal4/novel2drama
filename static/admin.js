@@ -37,10 +37,25 @@ async function get(url) {
 /* ---------- 权限校验 ---------- */
 async function checkAuth() {
   try {
-    const r = await get("/api/auth/me");
-    if (!r.user) { location.href = "/"; return; }
-    if (r.user.role !== "admin") { location.href = "/"; return; }
-  } catch (e) { location.href = "/"; }
+    const r = await get("/api/admin/check");
+    if (r.ok) { showAdmin(); return; }
+  } catch (e) { /* 未登录，走登录层 */ }
+  showLogin();
+}
+
+function showLogin() {
+  $("loginGate").style.display = "flex";
+  $("adminWrap").style.display = "none";
+}
+
+function showAdmin() {
+  $("loginGate").style.display = "none";
+  $("adminWrap").style.display = "block";
+  loadUsers();
+  loadInvites();
+  loadLogs();
+  loadKeys();
+  loadSettings();
 }
 
 /* ---------- 标签页 ---------- */
@@ -57,13 +72,12 @@ async function loadUsers() {
     const r = await get("/api/admin/users");
     const tb = $("userTbody");
     tb.innerHTML = "";
-    if (!r.users || !r.users.length) { tb.innerHTML = '<tr><td colspan="7" class="empty">暂无用户</td></tr>'; return; }
+    if (!r.users || !r.users.length) { tb.innerHTML = '<tr><td colspan="6" class="empty">暂无用户</td></tr>'; return; }
     r.users.forEach(u => {
       const tr = document.createElement("tr");
       tr.innerHTML = `
         <td>${u.id}</td>
-        <td>${esc(u.username)} ${u.role === "admin" ? '<span class="badge admin">管理员</span>' : ""}</td>
-        <td>${esc(u.role)}</td>
+        <td>${esc(u.username)}</td>
         <td><b>${u.credits}</b></td>
         <td>${u.banned ? '<span class="badge banned">已封禁</span>' : '<span class="badge on">正常</span>'}</td>
         <td class="mono">${esc(u.created_at || "")}</td>
@@ -71,7 +85,7 @@ async function loadUsers() {
           <button class="btn" data-act="set_credits" data-id="${u.id}" data-name="${esc(u.username)}">调积分</button>
           <button class="btn" data-act="${u.banned ? "unban" : "ban"}" data-id="${u.id}" data-name="${esc(u.username)}">${u.banned ? "解封" : "封禁"}</button>
           <button class="btn" data-act="set_password" data-id="${u.id}" data-name="${esc(u.username)}">重置密码</button>
-          ${u.role !== "admin" ? `<button class="btn danger" data-act="delete" data-id="${u.id}" data-name="${esc(u.username)}">删除</button>` : ""}
+          <button class="btn danger" data-act="delete" data-id="${u.id}" data-name="${esc(u.username)}">删除</button>
         </td>`;
       tb.appendChild(tr);
     });
@@ -255,16 +269,41 @@ $("btnSaveSettings").addEventListener("click", async () => {
 /* ---------- 顶部操作 ---------- */
 $("btnBack").addEventListener("click", () => { location.href = "/"; });
 $("btnLogout").addEventListener("click", async () => {
-  try { await post("/api/auth/logout", {}); } catch (e) { /* 忽略 */ }
-  location.href = "/";
+  try { await post("/api/admin/logout", {}); } catch (e) { /* 忽略 */ }
+  showLogin();
+});
+
+/* ---------- 管理密码登录 ---------- */
+$("btnAdminLogin").addEventListener("click", doAdminLogin);
+$("adminPwd").addEventListener("keydown", (ev) => { if (ev.key === "Enter") doAdminLogin(); });
+
+async function doAdminLogin() {
+  const pwd = $("adminPwd").value;
+  $("loginErr").textContent = "";
+  if (!pwd) { $("loginErr").textContent = "请输入管理密码"; return; }
+  try {
+    await post("/api/admin/login", { password: pwd });
+    $("adminPwd").value = "";
+    showAdmin();
+  } catch (e) {
+    $("loginErr").textContent = "登录失败：" + e;
+  }
+}
+
+/* ---------- 修改管理密码 ---------- */
+$("btnChgAdmPwd").addEventListener("click", async () => {
+  const oldPwd = $("admOldPwd").value;
+  const newPwd = $("admNewPwd").value;
+  if (!oldPwd || !newPwd) { toast("请填写原密码与新密码", true); return; }
+  try {
+    await post("/api/admin/password", { old_password: oldPwd, new_password: newPwd });
+    $("admOldPwd").value = "";
+    $("admNewPwd").value = "";
+    toast("管理密码已修改");
+  } catch (e) {
+    toast("修改失败：" + e, true);
+  }
 });
 
 /* ---------- 初始化 ---------- */
-(async function init() {
-  await checkAuth();
-  loadUsers();
-  loadInvites();
-  loadLogs();
-  loadKeys();
-  loadSettings();
-})();
+checkAuth();

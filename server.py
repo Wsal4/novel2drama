@@ -12,6 +12,7 @@ import http.cookies
 import json
 import mimetypes
 import os
+import secrets
 import sys
 import threading
 import time
@@ -140,6 +141,15 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001
             return None
 
+    def _admin_cookie_token(self):
+        raw = self.headers.get("Cookie") or ""
+        try:
+            c = http.cookies.SimpleCookie(raw)
+            m = c.get("n2d_admin")
+            return m.value if m else None
+        except Exception:  # noqa: BLE001
+            return None
+
     def _current_user(self):
         return db.get_session_user(self._cookie_token())
 
@@ -154,13 +164,12 @@ class Handler(BaseHTTPRequestHandler):
         return u
 
     def _require_admin(self):
-        u = self._require_user()
-        if not u:
+        """后台管理认证：基于独立管理密码会话（n2d_admin cookie），与用户账号无关"""
+        tok = self._admin_cookie_token()
+        if not tok or not db.get_admin_token() or tok != db.get_admin_token():
+            self._send(403, json.dumps({"error": "需要后台管理权限", "code": "forbidden"}, ensure_ascii=False))
             return None
-        if u["role"] != "admin":
-            self._send(403, json.dumps({"error": "需要管理员权限", "code": "forbidden"}, ensure_ascii=False))
-            return None
-        return u
+        return {"id": 0, "username": "admin"}
 
     def _auth_cookie_header(self, token):
         return "n2d_token=%s; Path=/; HttpOnly; Max-Age=%d" % (token, 7 * 24 * 3600)
@@ -181,6 +190,8 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_progress()
         elif path == "/api/auth/me":
             self._handle_auth_me()
+        elif path == "/api/admin/check":
+            self._handle_admin_check()
         elif path == "/api/history":
             self._handle_history_list()
         elif path == "/api/admin/users":
@@ -222,6 +233,12 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_auth_logout()
         elif path == "/api/auth/change-password":
             self._handle_auth_change_password()
+        elif path == "/api/admin/login":
+            self._handle_admin_login()
+        elif path == "/api/admin/logout":
+            self._handle_admin_logout()
+        elif path == "/api/admin/password":
+            self._handle_admin_password()
         elif path == "/api/admin/users":
             self._handle_admin_users_post()
         elif path == "/api/admin/invites":
@@ -740,14 +757,71 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send(200, json.dumps({"user": db.public_user(u)}, ensure_ascii=False))
 
-    def _send_with_cookie(self, data, token=None, clear=False):
+    # ---------- 后台管理：独立管理密码会话 ----------
+    def _admin_cookie_header(self, token):
+        return "n2d_admin=%s; Path=/; HttpOnly; Max-Age=%d" % (token, 7 * 24 * 3600)
+
+    def _handle_admin_check(self):
+        tok = self._admin_cookie_token()
+        ok = bool(tok and db.get_admin_token() and tok == db.get_admin_token())
+        self._send(200, json.dumps({"ok": ok}, ensure_ascii=False))
+
+    def _handle_admin_login(self):
+        try:
+            body = self._read_json()
+        except Exception:  # noqa: BLE001
+            self._send(400, json.dumps({"error": "bad request"}, ensure_ascii=False))
+            return
+        password = body.get("password") or ""
+        if not db.verify_admin_password(password):
+            self._send(401, json.dumps({"error": "管理密码错误"}))
+            return
+        token = secrets.token_hex(32)
+        db.set_admin_token(token)
+        self._send_with_cookie({"ok": True}, admin_token=token)
+
+    def _handle_admin_logout(self):
+        db.set_admin_token("")
+        self._send_with_cookie({"ok": True}, clear_admin=True)
+
+    def _handle_admin_password(self):
+        admin = self._require_admin()
+        if not admin:
+            return
+        try:
+            body = self._read_json()
+        except Exception:  # noqa: BLE001
+            self._send(400, json.dumps({"error": "bad request"}, ensure_ascii=False))
+            return
+        old = body.get("old_password") or ""
+        new = body.get("new_password") or ""
+        if not db.verify_admin_password(old):
+            self._send(401, json.dumps({"error": "原管理密码错误"}))
+            return
+        if len(new) < 6:
+            self._send(400, json.dumps({"error": "新密码至少 6 位"}))
+            return
+        db.set_admin_pass_hash(new)
+        # 修改密码后使旧会话失效
+        db.set_admin_token("")
+        self._send(200, json.dumps({"ok": True}, ensure_ascii=False))
+
+    def _send_with_cookie(self, data, token=None, clear=False, admin_token=None, clear_admin=False):
+        """token/clear 操作 n2d_token（用户会话）；admin_token/clear_admin 操作 n2d_admin（后台会话）"""
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        cookies = []
         if clear:
-            self.send_header("Set-Cookie", "n2d_token=; Path=/; HttpOnly; Max-Age=0")
+            cookies.append("n2d_token=; Path=/; HttpOnly; Max-Age=0")
         elif token:
-            self.send_header("Set-Cookie", self._auth_cookie_header(token))
+            cookies.append(self._auth_cookie_header(token))
+        if clear_admin:
+            cookies.append("n2d_admin=; Path=/; HttpOnly; Max-Age=0")
+        elif admin_token:
+            cookies.append(self._admin_cookie_header(admin_token))
+        for ck in cookies:
+            self.send_header("Set-Cookie", ck)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)

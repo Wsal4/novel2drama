@@ -33,6 +33,7 @@ DEFAULT_SETTINGS = {
     "cost_stage3": "1",         # 阶段3 每次生成消耗
     "cost_stage4": "1",         # 阶段4 每次生成消耗
     "cost_score": "1",          # 评分每次消耗
+    "admin_pass_hash": "",      # 后台管理密码哈希（非空时启用）
 }
 
 SCHEMA = """
@@ -138,7 +139,7 @@ def _query_one(sql, args=()):
 
 # ---------- 初始化 ----------
 def init_db():
-    """建表 + 默认设置 + 首次运行创建 admin 账号（admin/admin123）"""
+    """建表 + 默认设置。不再创建 admin 账号：后台管理走独立管理密码（settings.admin_pass_hash）"""
     os.makedirs(DATA_DIR, exist_ok=True)
     with WRITE_LOCK:
         c = _conn()
@@ -146,15 +147,52 @@ def init_db():
             c.executescript(SCHEMA)
             for k, v in DEFAULT_SETTINGS.items():
                 c.execute("INSERT OR IGNORE INTO settings(k, v) VALUES (?, ?)", (k, v))
-            if c.execute("SELECT COUNT(*) FROM users").fetchone()[0] == 0:
-                ph = hash_password("admin123")
-                c.execute(
-                    "INSERT INTO users(username, password_hash, role, credits, created_at) VALUES (?, ?, 'admin', 99999, ?)",
-                    ("admin", ph, _now()),
-                )
+            # 迁移：历史遗留的 admin 账号降级为普通账号（管理权限统一放后台管理密码）
+            c.execute("UPDATE users SET role = 'user' WHERE role = 'admin'")
+            # 兼容旧库：首次升级时若无管理密码，则写入默认 admin123
+            row = c.execute("SELECT v FROM settings WHERE k = 'admin_pass_hash'").fetchone()
+            if not row or not row["v"]:
+                c.execute("UPDATE settings SET v = ? WHERE k = 'admin_pass_hash'", (hash_password("admin123"),))
             c.commit()
         finally:
             c.close()
+
+
+# ---------- 后台管理密码 ----------
+def get_admin_pass_hash():
+    r = _query("SELECT v FROM settings WHERE k = 'admin_pass_hash'")
+    return r[0]["v"] if r else ""
+
+
+def set_admin_pass_hash(new_pw):
+    """设置/修改后台管理密码（new_pw 为空表示禁用密码登录，不推荐）"""
+    with WRITE_LOCK:
+        c = _conn()
+        try:
+            if new_pw:
+                c.execute("UPDATE settings SET v = ? WHERE k = 'admin_pass_hash'", (hash_password(new_pw),))
+            else:
+                c.execute("UPDATE settings SET v = '' WHERE k = 'admin_pass_hash'")
+            c.commit()
+        finally:
+            c.close()
+
+
+def verify_admin_password(pw):
+    stored = get_admin_pass_hash()
+    if not stored:
+        return False
+    return verify_password(pw, stored)
+
+
+# ---------- 后台管理会话 token ----------
+def get_admin_token():
+    r = _query("SELECT v FROM settings WHERE k = 'admin_token'")
+    return r[0]["v"] if r else ""
+
+
+def set_admin_token(tok):
+    _exec("INSERT OR REPLACE INTO settings(k, v) VALUES ('admin_token', ?)", (tok,))
 
 
 # ---------- 密码 ----------

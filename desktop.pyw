@@ -33,7 +33,7 @@ PORT = 8000
 BASE_URL = "http://127.0.0.1:%d" % PORT
 DATA_DIR = os.path.join(BASE, "data")
 CONF_FILE = os.path.join(DATA_DIR, "desktop.json")
-DEFAULT_ADMIN = {"username": "admin", "password": "admin123"}
+DEFAULT_ADMIN = {"password": "admin123"}
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -292,16 +292,11 @@ class DesktopApp:
             messagebox.showerror("启动失败", "无法启动后端服务，请确认 8000 端口未被占用后重试。")
 
     def _admin_login(self):
-        uname = self.conf.get("username") or DEFAULT_ADMIN["username"]
         pwd = self.conf.get("password") or DEFAULT_ADMIN["password"]
-        r = api("POST", "/api/auth/login", {"username": uname, "password": pwd})
-        if r.get("ok") and r.get("user", {}).get("role") == "admin":
+        r = api("POST", "/api/admin/login", {"password": pwd})
+        if r.get("ok"):
             self.login_ok = True
-            self.admin_name = uname
             return True
-        # 默认凭据失败时，让用户输入
-        if uname == DEFAULT_ADMIN["username"] and pwd == DEFAULT_ADMIN["password"]:
-            return False
         return False
 
     # ---------- 工具 ----------
@@ -400,9 +395,9 @@ class DesktopApp:
         ttk.Button(bar, text="刷新", command=self.refresh_users).pack(side=tk.RIGHT)
         wrap = ttk.Frame(f)
         wrap.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 8))
-        cols = ("id", "name", "role", "credits", "spent", "banned", "invited", "created")
+        cols = ("id", "name", "credits", "spent", "banned", "invited", "created")
         self.user_tree = ttk.Treeview(wrap, columns=cols, show="headings")
-        for c, t, w in [("id", "ID", 50), ("name", "用户名", 130), ("role", "角色", 65), ("credits", "积分", 65), ("spent", "累计消耗", 75), ("banned", "封禁", 55), ("invited", "邀请人", 90), ("created", "注册时间", 140)]:
+        for c, t, w in [("id", "ID", 50), ("name", "用户名", 130), ("credits", "积分", 65), ("spent", "累计消耗", 75), ("banned", "封禁", 55), ("invited", "邀请人", 90), ("created", "注册时间", 140)]:
             self.user_tree.heading(c, text=t)
             self.user_tree.column(c, width=w, anchor="w")
         vs = ttk.Scrollbar(wrap, orient="vertical", command=self.user_tree.yview)
@@ -430,7 +425,7 @@ class DesktopApp:
         for u in (r.get("users") or []):
             uid = u.get("id")
             self.user_rows[uid] = u
-            rows.append((uid, u.get("username"), u.get("role"), u.get("credits"),
+            rows.append((uid, u.get("username"), u.get("credits"),
                          spent_map.get(u.get("username"), 0),
                          "是" if u.get("banned") else "否", u.get("invited_by") or "-", fmt_time(u.get("created_at"))))
         self._refresh_tree(self.user_tree, rows, None)
