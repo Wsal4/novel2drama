@@ -1,40 +1,7 @@
 /* Novel2Drama 前端逻辑：API 自动适配 + 四阶段生成 + 剧本评分 */
 "use strict";
 
-/* ========== 1. 服务商预设与自动适配 ========== */
-const PROVIDERS = {
-  auto:     { name: "自动识别（按 Key 特征）", url: "", model: "" },
-  deepseek: { name: "DeepSeek",               url: "https://api.deepseek.com/v1",            model: "deepseek-chat" },
-  moonshot: { name: "Kimi (Moonshot)",        url: "https://api.moonshot.cn/v1",            model: "moonshot-v1-8k" },
-  qwen:     { name: "通义千问",                url: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus" },
-  zhipu:    { name: "智谱 GLM",               url: "https://open.bigmodel.cn/api/paas/v4",   model: "glm-4-flash" },
-  openai:   { name: "OpenAI",                 url: "https://api.openai.com/v1",             model: "gpt-4o-mini" },
-  minimax:  { name: "MiniMax",                url: "https://api.minimaxi.com/v1",           model: "MiniMax-Text-01" },
-  volces:   { name: "豆包 (火山方舟)",         url: "https://ark.cn-beijing.volces.com/api/v3", model: "" },
-  custom:   { name: "自定义",                  url: "", model: "" },
-};
-
-// 根据 API Key 特征自动推断服务商（无法可靠区分时返回 null）
-function detectProvider(key) {
-  key = (key || "").trim();
-  if (!key) return null;
-  if (key.startsWith("sk-")) {
-    // sk- 前缀：DeepSeek / Kimi / 通义 / OpenAI 共用，默认 DeepSeek
-    return "deepseek";
-  }
-  if (key.startsWith("eyJ")) {
-    // JWT 格式：MiniMax API Key
-    return "minimax";
-  }
-  // 智谱/豆包等无 sk- 前缀的长随机串，无法可靠区分
-  return null;
-}
-
-function providerListHtml() {
-  return Object.entries(PROVIDERS).map(([k, v]) =>
-    `<option value="${k}">${v.name}${k !== "auto" && k !== "custom" ? " · " + v.model : ""}</option>`
-  ).join("");
-}
+/* ========== 1. 说明：API Key 由后端统一管理，前端不展示不配置 ========== */
 
 /* ========== 2. 状态 ========== */
 const S = {
@@ -166,89 +133,8 @@ function renderMarkdown(src) {
   return html;
 }
 
-/* ========== 5. API 配置 ========== */
-function loadApi() {
-  const saved = JSON.parse(localStorage.getItem("n2d_api") || "{}");
-  $("providerSel").value = saved.provider || "auto";
-  $("apiKey").value = saved.api_key || "";
-  $("baseUrl").value = saved.base_url || "";
-  $("model").value = saved.model || "";
-  if (saved.provider && saved.provider !== "auto" && saved.provider !== "custom" && PROVIDERS[saved.provider]) {
-    $("baseUrl").value = PROVIDERS[saved.provider].url;
-    $("model").value = PROVIDERS[saved.provider].model || saved.model || "";
-  }
-}
-function saveApi() {
-  const provider = $("providerSel").value;
-  const data = { provider, api_key: $("apiKey").value.trim(), base_url: $("baseUrl").value.trim(), model: $("model").value.trim() };
-  localStorage.setItem("n2d_api", JSON.stringify(data));
-  toast("API 配置已保存");
-}
-function getApi() {
-  return { api_key: $("apiKey").value.trim(), base_url: $("baseUrl").value.trim(), model: $("model").value.trim() };
-}
-function applyProvider(k, silent) {
-  const p = PROVIDERS[k];
-  if (!p) return;
-  $("baseUrl").value = p.url;
-  if (p.model) $("model").value = p.model;
-  if (!silent) toast(`已切换为 ${p.name}`);
-}
-// 服务商下拉切换
-$("providerSel").addEventListener("change", () => {
-  const k = $("providerSel").value;
-  if (k === "auto") return;
-  if (k === "custom") { toast("请在下方手动填写 API 地址与模型名"); return; }
-  applyProvider(k);
-});
-// Key 输入自动适配：失焦时若为 auto 模式且能识别出特征，自动切换并回填
-$("apiKey").addEventListener("blur", () => {
-  const key = $("apiKey").value.trim();
-  if (!key) return;
-  const k = $("providerSel").value;
-  if (k === "auto") {
-    const d = detectProvider(key);
-    if (d) {
-      $("providerSel").value = d;
-      applyProvider(d);
-      $("apiHint").textContent = "";
-      toast("已根据 Key 自动识别为 " + PROVIDERS[d].name);
-    } else {
-      $("apiHint").textContent = "无法自动识别，请在服务商下拉中选择";
-    }
-  } else if (k === "custom") {
-    $("apiHint").textContent = "";
-  }
-});
-$("apiKey").addEventListener("input", () => { $("apiHint").textContent = ""; });
-$("saveApi").addEventListener("click", saveApi);
-// 测试 API Key 是否可用
-$("testApi").addEventListener("click", async () => {
-  const btn = $("testApi");
-  const hint = $("apiHint");
-  const api = getApi();
-  if (!api.api_key) { toast("请先填写 API Key", true); return; }
-  btn.disabled = true;
-  const oldText = btn.textContent;
-  btn.textContent = "测试中…";
-  hint.textContent = "";
-  try {
-    const r = await post("/api/test-key", { api });
-    if (r.ok) {
-      hint.textContent = "✓ 连接成功 · " + (r.model || "") + " · 回复: " + (r.reply || "");
-      toast("API Key 可用");
-    } else {
-      hint.textContent = "✗ 连接失败: " + (r.error || "未知错误");
-      toast("API Key 不可用", true);
-    }
-  } catch (e) {
-    hint.textContent = "✗ 请求异常: " + e.message;
-    toast("请求异常", true);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = oldText;
-  }
-});
+/* ========== 5. API 配置（后端统一管理，前端不展示不配置） ========== */
+function getApi() { return {}; }
 
 /* ========== 6. 来源解析（文本 / 文件） ========== */
 $("btnAnalyzeText").addEventListener("click", async () => {
@@ -538,7 +424,6 @@ $("btnRegenAll").addEventListener("click", async () => {
 // 生成核心：stage2 支持按集号强制重跑（selectOverride 优先 → 手动填集号 → 断点续跑）
 async function doGenerate(k, stage, no, selectOverride) {
   const api = getApi();
-  if (!api.api_key) { toast("请先填写并保存 API Key", true); return false; }
   if (!S.results[k]) S.results[k] = {};
   const res = S.results[k];
   const f = S.files.find(x => x.name === k);
@@ -704,7 +589,6 @@ $("btnScore").addEventListener("click", async () => {
   const script = getEpisodeContent(res, 2);
   if (!script) { toast("请先生成剧本（阶段 2）", true); return; }
   const api = getApi();
-  if (!api.api_key) { toast("请先填写并保存 API Key", true); return; }
 
   setBusy(true, "评分中…");
   try {
@@ -901,7 +785,6 @@ $("btnExport").addEventListener("click", () => {
 $("btnBatch").addEventListener("click", async () => {
   if (!S.files.length) return;
   const api = getApi();
-  if (!api.api_key) { toast("请先填写并保存 API Key", true); return; }
   const episodeCount = parseInt($("episodeCount").value || "10", 10) || 10;
   const episodeSelect = $("episodeSelect").value.trim();
   setBusy(true, "批量生成中…");
@@ -1296,8 +1179,6 @@ $("btnChangePwd").addEventListener("click", async () => {
 });
 
 /* ========== 13. 初始化 ========== */
-$("providerSel").innerHTML = providerListHtml();
-loadApi();
 renderSteps();
 renderOutput();
 initAuth();

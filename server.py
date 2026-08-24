@@ -391,7 +391,7 @@ class Handler(BaseHTTPRequestHandler):
                 base_url, api_key, model = srv["base_url"], srv["api_key"], srv["model"]
 
         if not api_key:
-            self._send(400, json.dumps({"error": "未配置 API Key：请在后台管理中配置，或在右上角自行填写"}))
+            self._send(400, json.dumps({"error": "未配置 API Key：请在后台管理中配置"}))
             return
         if not base_url or not model:
             self._send(400, json.dumps({"error": "API 地址或模型名不能为空"}))
@@ -710,7 +710,7 @@ class Handler(BaseHTTPRequestHandler):
                 base_url, api_key, model = srv["base_url"], srv["api_key"], srv["model"]
 
         if not api_key:
-            self._send(400, json.dumps({"error": "未配置 API Key：请在后台管理中配置，或在右上角自行填写"}))
+            self._send(400, json.dumps({"error": "未配置 API Key：请在后台管理中配置"}))
             return
 
         try:
