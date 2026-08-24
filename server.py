@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 
 import analyze
 import db
+import memory
 from llm import LLMError, chat
 from sop import build_prompt, build_score_prompt
 
@@ -108,6 +109,27 @@ def _checkpoint_stage2(gen_key, gen_source, gen_task, episodes_map, ep_no, ep_st
     db.history_checkpoint_stage2(owner, gen_key, gen_source, episodes_map, ep_no, ep_state)
 
 
+def _save_task_field(user, gen_key, gen_source, **fields):
+    """局部写入 history.task 的指定字段（director/plan 等），不触碰 stages 与结果。"""
+    db.history_set_task(user["username"], gen_key, gen_source, **fields)
+
+
+def _extract_plan_item(plan, ep_no):
+    """从分集大纲文本中提取第 ep_no 集条目（标题/剧情范围/核心事件/钩子/改编要点）。"""
+    plan = (plan or "").strip()
+    if not plan:
+        return ""
+    pat = re.compile(r"(?m)^#{0,4}\s*第%s集[:：]?[^\n]*\n" % ep_no)
+    m = pat.search(plan)
+    if not m:
+        return ""
+    start = m.start()
+    nxt = re.compile(r"(?m)^#{0,4}\s*第%d集[:：]?" % (ep_no + 1))
+    nxtm = nxt.search(plan, start + len(m.group(0)))
+    end = nxtm.start() if nxtm else len(plan)
+    return plan[start:end].strip()
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # 静默日志
         pass
@@ -164,11 +186,7 @@ class Handler(BaseHTTPRequestHandler):
         return u
 
     def _require_admin(self):
-        """后台管理认证：基于独立管理密码会话（n2d_admin cookie），与用户账号无关"""
-        tok = self._admin_cookie_token()
-        if not tok or not db.get_admin_token() or tok != db.get_admin_token():
-            self._send(403, json.dumps({"error": "需要后台管理权限", "code": "forbidden"}, ensure_ascii=False))
-            return None
+        """后台管理：暂不校验账号/密码，进入后台即视为管理员（后续接入账号体系时再收紧）"""
         return {"id": 0, "username": "admin"}
 
     def _auth_cookie_header(self, token):
@@ -351,8 +369,8 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         stage = str(body.get("stage", ""))
-        if stage not in ("1", "2", "3", "4"):
-            self._send(400, json.dumps({"error": "stage must be 1-4"}))
+        if stage not in ("0", "1", "1p", "2", "3", "4"):
+            self._send(400, json.dumps({"error": "stage must be 0/1/1p/2/3/4"}))
             return
 
         # 断点续跑元信息：来源 key 与前端维护的任务状态（可选，缺省时不做逐集落盘）
@@ -405,6 +423,18 @@ class Handler(BaseHTTPRequestHandler):
         try:
             warning = None
             set_progress(stage=stage, message="准备生成阶段 %s…" % stage, percent=5)
+            if stage == "0":
+                novel_name = body.get("novel_name") or gen_source or "未命名"
+                user_notes = body.get("user_notes") or ""
+                if not charge(int(settings.get("cost_stage0", "0")), "导演指令卡"):
+                    return
+                set_progress(stage=stage, message="生成导演指令卡…", percent=20)
+                content = call(build_prompt("0", {"novel_name": novel_name, "user_notes": user_notes}))
+                if gen_key:
+                    _save_task_field(user, gen_key, gen_source, director=content)
+                set_progress(stage=stage, message="导演指令卡生成完成", percent=100)
+                self._send(200, json.dumps({"stage": stage, "content": content}, ensure_ascii=False))
+                return
             if stage == "1":
                 text = (body.get("novel_text") or "").strip()
                 if not text:
@@ -456,6 +486,32 @@ class Handler(BaseHTTPRequestHandler):
                         content = raw_parts
                         warning = "文本较长，已切为 %d 块拆解并合并；全局汇总失败，已保留分块结果" % total
                     set_progress(stage=stage, message="阶段1 拆解完成（%d 块已汇总）" % total, percent=100)
+            elif stage == "1p":
+                # 分集大纲规划：基于阶段1全局拆解制定全剧分集大纲（每集含剧情范围/核心事件/钩子/改编要点）
+                if not charge(int(settings.get("cost_stage1p", "0")), "分集大纲规划"):
+                    return
+                context_src = (body.get("context") or "").strip()
+                if not context_src:
+                    set_progress(running=False)
+                    self._send(400, json.dumps({"error": "请先完成阶段 1 拆解"}))
+                    return
+                try:
+                    episode_count = int(body.get("episode_count") or 10)
+                except (TypeError, ValueError):
+                    episode_count = 10
+                episode_count = max(1, min(99, episode_count))
+                chapter_count = len(analyze.detect_chapters(body.get("novel_text") or ""))
+                set_progress(stage=stage, message="规划分集大纲…", percent=20)
+                content = call(build_prompt("1p", {
+                    "setting_pack": context_src[:MERGE_MAX_CHARS],
+                    "episode_count": episode_count,
+                    "chapter_count": chapter_count,
+                }))
+                if gen_key:
+                    _save_task_field(user, gen_key, gen_source, plan=content)
+                set_progress(stage=stage, message="分集大纲规划完成", percent=100)
+                self._send(200, json.dumps({"stage": stage, "content": content}, ensure_ascii=False))
+                return
             else:
                 context = body.get("context") or ""
                 if len(context) > MAX_CONTEXT:
@@ -487,15 +543,40 @@ class Handler(BaseHTTPRequestHandler):
                     concurrency = max(1, min(8, concurrency))
                     # 前情提要：补跑/重跑某集时，携带最近已完成的上一集剧本（取结尾部分），避免剧情衔接断裂
                     existing_episodes = body.get("existing_episodes") or []
+                    # 导演指令与分集大纲：优先用前端传入，其次用断点已缓存值；大纲缺失时自动规划一次并缓存
+                    task_meta = {}
+                    if gen_key:
+                        _row = db.history_get(gen_key)
+                        if _row and _row["task"]:
+                            try:
+                                task_meta = json.loads(_row["task"])
+                            except Exception:  # noqa: BLE001
+                                task_meta = {}
+                    director = (body.get("director") or "").strip() or (task_meta.get("director") or "")
+                    plan = (body.get("plan") or "").strip() or (task_meta.get("plan") or "")
+                    if not plan and (body.get("auto_plan") or "1") != "0":
+                        try:
+                            set_progress(stage=stage, message="自动规划分集大纲…", percent=5)
+                            plan = call(build_prompt("1p", {
+                                "setting_pack": (context or "")[:MERGE_MAX_CHARS],
+                                "episode_count": episode_count,
+                                "chapter_count": len(analyze.detect_chapters(novel_text)),
+                            }))
+                            if gen_key:
+                                _save_task_field(user, gen_key, gen_source, plan=plan)
+                        except LLMError:
+                            plan = ""
                     existing_map = {}
                     for e in existing_episodes:
                         no = e.get("no")
                         if no and e.get("content"):
                             existing_map[int(no)] = e["content"]
                     PREV_TAIL = 3000
+                    memory_enabled = settings.get("memory_enabled", "1") == "1"
                     # 预构建各集参数（主线程内完成截断与提示）
                     tasks = []
                     truncated = []
+                    mem_failed = []
                     for idx, ep_no in enumerate(selected, 1):
                         _, ep_title, s, e = eps[ep_no - 1]
                         seg = "\n".join(novel_text.splitlines()[s:e + 1])
@@ -507,6 +588,12 @@ class Handler(BaseHTTPRequestHandler):
                         if prev_no is not None:
                             prev_tail = existing_map[prev_no][-PREV_TAIL:]
                             prev_episode_block = ("\n\n前情提要（上一集已生成剧本第%d集，请衔接其人物状态、剧情走向与叙事风格，避免与已生成内容脱节）：\n%s" % (prev_no, prev_tail))
+                        # 剧集记忆：读取 ep-1..ep-(ep_no-1) 的结构化记忆（角色状态/剧情推进/钩子台账/文风偏好）
+                        memory_block = ""
+                        if memory_enabled:
+                            memory_block = memory.load_memory_block(gen_source, ep_no)
+                            if memory_block:
+                                memory_block = "\n\n项目记忆（第 1 至 %d 集已发生剧情与角色状态，用于保持全剧连续性）：\n%s" % (ep_no - 1, memory_block)
                         payload = {
                             "episode_no": ep_no,
                             "episode_title": body.get("episode_title") or ("第%d集" % ep_no),
@@ -515,6 +602,9 @@ class Handler(BaseHTTPRequestHandler):
                             "context": context,
                             "novel_segment": seg,
                             "prev_episode_block": prev_episode_block,
+                            "memory_block": memory_block,
+                            "director": director,
+                            "episode_plan": _extract_plan_item(plan, ep_no) or "（未提供本集大纲，请按剧情自然推进）",
                         }
                         tasks.append((ep_no, payload))
                     if truncated:
@@ -525,7 +615,13 @@ class Handler(BaseHTTPRequestHandler):
                     done_cnt = 0
 
                     def gen_episode(payload):
-                        return call(build_prompt("2", payload))
+                        content = call(build_prompt("2", payload))
+                        # 成功生成后提取本集结构化记忆（角色状态/剧情/钩子/文风），供后续集注入保持连续性
+                        if memory_enabled and content:
+                            ep_no = payload.get("episode_no")
+                            if ep_no is not None and not memory.extract_episode_memory(call, gen_source, ep_no, content):
+                                mem_failed.append(ep_no)
+                        return content
 
                     with ThreadPoolExecutor(max_workers=concurrency) as pool:
                         futs = {pool.submit(gen_episode, payload): ep_no for ep_no, payload in tasks}
@@ -547,6 +643,8 @@ class Handler(BaseHTTPRequestHandler):
                     failed_eps = [e["no"] for e in episodes if e.get("error")]
                     if failed_eps:
                         warning = (warning + "；" if warning else "") + "第 %s 集生成失败，可在「生成集数」中填入集号单独重试" % "、".join(map(str, failed_eps))
+                    if mem_failed:
+                        warning = (warning + "；" if warning else "") + "第 %s 集记忆提取失败（不影响剧本，可稍后重新生成该集补记）" % "、".join(map(str, sorted(set(mem_failed))))
                     set_progress(stage=stage, message="阶段2 剧本生成完成（%d 集%s）" % (total, "，%d 集失败" % len(failed_eps) if failed_eps else ""), percent=100)
                     resp = {"stage": stage, "episodes": episodes, "episode_count": len(eps)}
                     if warning:
@@ -558,7 +656,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not charge(int(settings.get(cost_key, "1")), "阶段%s生成" % stage):
                     return
                 set_progress(stage=stage, message="正在生成阶段 %s（%s）…" % (stage, stage_names.get(stage, "")), percent=20)
-                content = call(build_prompt(stage, dict(body, context=context)))
+                gen_payload = dict(body, context=context)
+                if stage == "4":
+                    gen_payload["asset_cards"] = body.get("asset_cards") or ""
+                content = call(build_prompt(stage, gen_payload))
                 set_progress(stage=stage, message="阶段 %s 生成完成" % stage, percent=100)
 
             resp = {"stage": stage, "content": content}
@@ -762,9 +863,7 @@ class Handler(BaseHTTPRequestHandler):
         return "n2d_admin=%s; Path=/; HttpOnly; Max-Age=%d" % (token, 7 * 24 * 3600)
 
     def _handle_admin_check(self):
-        tok = self._admin_cookie_token()
-        ok = bool(tok and db.get_admin_token() and tok == db.get_admin_token())
-        self._send(200, json.dumps({"ok": ok}, ensure_ascii=False))
+        self._send(200, json.dumps({"ok": True}, ensure_ascii=False))
 
     def _handle_admin_login(self):
         try:

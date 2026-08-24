@@ -36,20 +36,10 @@ async function get(url) {
 
 /* ---------- 权限校验 ---------- */
 async function checkAuth() {
-  try {
-    const r = await get("/api/admin/check");
-    if (r.ok) { showAdmin(); return; }
-  } catch (e) { /* 未登录，走登录层 */ }
-  showLogin();
-}
-
-function showLogin() {
-  $("loginGate").style.display = "flex";
-  $("adminWrap").style.display = "none";
+  showAdmin();
 }
 
 function showAdmin() {
-  $("loginGate").style.display = "none";
   $("adminWrap").style.display = "block";
   loadUsers();
   loadInvites();
@@ -236,10 +226,13 @@ const SETTING_LABELS = {
   invite_required: "注册需邀请码（1 是 / 0 否）",
   register_credits: "注册赠送积分",
   cost_stage1: "阶段1 拆解消耗积分",
+  cost_stage1p: "分集大纲规划消耗积分",
+  cost_stage0: "导演指令卡消耗积分",
   cost_stage2_per_ep: "阶段2 每集消耗积分",
   cost_stage3: "阶段3 分镜消耗积分",
   cost_stage4: "阶段4 提示词消耗积分",
-  cost_score: "评分消耗积分"
+  cost_score: "评分消耗积分",
+  memory_enabled: "剧集记忆（1 开 / 0 关，生成后续集数时注入角色状态/剧情/钩子记忆并自动提取）"
 };
 
 async function loadSettings() {
@@ -268,42 +261,7 @@ $("btnSaveSettings").addEventListener("click", async () => {
 
 /* ---------- 顶部操作 ---------- */
 $("btnBack").addEventListener("click", () => { location.href = "/"; });
-$("btnLogout").addEventListener("click", async () => {
-  try { await post("/api/admin/logout", {}); } catch (e) { /* 忽略 */ }
-  showLogin();
-});
-
-/* ---------- 管理密码登录 ---------- */
-$("btnAdminLogin").addEventListener("click", doAdminLogin);
-$("adminPwd").addEventListener("keydown", (ev) => { if (ev.key === "Enter") doAdminLogin(); });
-
-async function doAdminLogin() {
-  const pwd = $("adminPwd").value;
-  $("loginErr").textContent = "";
-  if (!pwd) { $("loginErr").textContent = "请输入管理密码"; return; }
-  try {
-    await post("/api/admin/login", { password: pwd });
-    $("adminPwd").value = "";
-    showAdmin();
-  } catch (e) {
-    $("loginErr").textContent = "登录失败：" + e;
-  }
-}
-
-/* ---------- 修改管理密码 ---------- */
-$("btnChgAdmPwd").addEventListener("click", async () => {
-  const oldPwd = $("admOldPwd").value;
-  const newPwd = $("admNewPwd").value;
-  if (!oldPwd || !newPwd) { toast("请填写原密码与新密码", true); return; }
-  try {
-    await post("/api/admin/password", { old_password: oldPwd, new_password: newPwd });
-    $("admOldPwd").value = "";
-    $("admNewPwd").value = "";
-    toast("管理密码已修改");
-  } catch (e) {
-    toast("修改失败：" + e, true);
-  }
-});
+$("btnLogout").addEventListener("click", () => { location.href = "/"; });
 
 /* ---------- 初始化 ---------- */
 checkAuth();

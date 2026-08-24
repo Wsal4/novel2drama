@@ -33,6 +33,7 @@ DEFAULT_SETTINGS = {
     "cost_stage3": "1",         # 阶段3 每次生成消耗
     "cost_stage4": "1",         # 阶段4 每次生成消耗
     "cost_score": "1",          # 评分每次消耗
+    "memory_enabled": "1",      # 剧集记忆：1 开 / 0 关（生成后续集数时注入角色状态/剧情/钩子记忆并自动提取）
     "admin_pass_hash": "",      # 后台管理密码哈希（非空时启用）
 }
 
@@ -414,7 +415,7 @@ def history_list(owner=None):
             "chapter_count": r["chapter_count"] or 0,
             "created_at": r["created_at"] or "",
             "updated_at": r["updated_at"] or "",
-            "has": {"stage%d" % i: bool(stages.get("stage%d" % i)) for i in range(1, 5)} | {"score": bool(stages.get("score"))},
+            "has": {"stage%d" % i: bool(stages.get("stage%d" % i)) for i in range(0, 5)} | {"score": bool(stages.get("score")), "plan": bool(stages.get("plan"))},
             "has_source": bool(r["source_text"]),
             "task": task,
         })
@@ -436,7 +437,7 @@ def history_meta_from_row(r):
         "chapter_count": r["chapter_count"] or 0,
         "created_at": r["created_at"] or "",
         "updated_at": r["updated_at"] or "",
-        "has": {"stage%d" % i: bool(stages.get("stage%d" % i)) for i in range(1, 5)} | {"score": bool(stages.get("score"))},
+        "has": {"stage%d" % i: bool(stages.get("stage%d" % i)) for i in range(0, 5)} | {"score": bool(stages.get("score")), "plan": bool(stages.get("plan"))},
         "has_source": bool(r.get("source_text")),
         "task": task,
     }
@@ -510,6 +511,34 @@ def history_checkpoint_stage2(owner, gen_key, gen_source, episodes_map, ep_no, e
             t["stage2"] = st2
             c.execute("UPDATE history SET stages=?, task=?, source_name=?, updated_at=? WHERE key=?",
                       (_stages_to_str(stages), json.dumps(t, ensure_ascii=False), gen_source, now, gen_key))
+            c.commit()
+        finally:
+            c.close()
+
+
+def history_set_task(owner, key, source_name, **fields):
+    """局部更新 history 的 task 字段（如 director/plan），不触碰 stages 与结果；key 不存在时创建占位行。"""
+    now = _now()
+    with WRITE_LOCK:
+        c = _conn()
+        try:
+            old = c.execute("SELECT * FROM history WHERE key = ?", (key,)).fetchone()
+            if not old:
+                c.execute("INSERT INTO history(key, owner, source_name, created_at, updated_at) VALUES (?,?,?,?,?)",
+                          (key, owner, source_name, now, now))
+                old = c.execute("SELECT * FROM history WHERE key = ?", (key,)).fetchone()
+            t = {}
+            try:
+                t = json.loads(old["task"]) if old["task"] else {}
+            except Exception:  # noqa: BLE001
+                t = {}
+            for k, v in fields.items():
+                if v is None:
+                    t.pop(k, None)
+                else:
+                    t[k] = v
+            c.execute("UPDATE history SET task=?, source_name=?, updated_at=? WHERE key=?",
+                      (json.dumps(t, ensure_ascii=False), source_name, now, key))
             c.commit()
         finally:
             c.close()

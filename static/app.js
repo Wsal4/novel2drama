@@ -82,6 +82,7 @@ function pendingSelectExpr(k, total) {
 }
 
 const STAGE_META = {
+  "0":     { title: "阶段 0 · 导演指令卡", btn: "生成导演指令", next: "1" },
   "1":     { title: "阶段 1 · 小说拆解",   btn: "生成拆解",     next: "2" },
   "2":     { title: "阶段 2 · 剧本",       btn: "生成剧本",     next: "3" },
   "3":     { title: "阶段 3 · 分镜表",     btn: "生成分镜",     next: "4" },
@@ -544,7 +545,12 @@ async function doGenerate(k, stage, no, selectOverride) {
   const meta = STAGE_META[stage];
 
   // 依赖检查：前一阶段必须有内容
-  if (stage === "1") {
+  if (stage === "0") {
+    if (!f || !f.text) { toast("来源文本为空", true); return false; }
+    if (f.fromHistory) { toast("该历史记录未保存原文，无法生成导演指令；请先清空来源重新解析", true); return false; }
+  } else if (stage === "1p") {
+    if (!res.stage1) { toast("请先生成阶段 1（拆解）", true); return false; }
+  } else if (stage === "1") {
     if (!f || !f.text) { toast("来源文本为空", true); return false; }
     if (f.fromHistory) { toast("该历史记录未保存原文，无法重新拆解；请先清空来源重新解析", true); return false; }
   } else if (stage === "2") {
@@ -558,7 +564,14 @@ async function doGenerate(k, stage, no, selectOverride) {
   setBusy(true, meta.btn + "中…");
   try {
     const body = { stage, api, key: k, source_name: (f && f.name === "text") ? "粘贴文本" : (f ? f.name : k), task: S.tasks[k] || {} };
-    if (stage === "1") {
+    if (stage === "0") {
+      body.novel_name = ($("directorTitle").value.trim() || (f ? f.name : k));
+      body.user_notes = $("directorNotes").value.trim();
+    } else if (stage === "1p") {
+      body.context = res.stage1;
+      body.episode_count = parseInt($("episodeCount").value || "10", 10) || 10;
+      body.novel_text = f.text || "";
+    } else if (stage === "1") {
       body.novel_text = f.text;
     } else if (stage === "2") {
       // 重跑指定集：selectOverride（集内「重跑」/「全部重跑」）→ 手动填集号 → 断点续跑只补未完成集
@@ -584,6 +597,10 @@ async function doGenerate(k, stage, no, selectOverride) {
       body.tik_duration = 3;
       body.scene_limit = 5;
       body.episode_title = "命运的齿轮";
+      // 全局锚：阶段0导演指令卡 + 分集大纲（后端未传时自动规划并缓存）
+      body.director = res.stage0 || "";
+      body.plan = res.plan || "";
+      body.auto_plan = "1";
       // 前情提要：把已完成的集一起传给后端，补跑/重跑时带上上一集剧本上下文，避免前后不衔接
       body.existing_episodes = toEpisodes(res.stage2).filter(e => e.content && e.content.trim()).map(e => ({ no: e.no, content: e.content }));
     } else {
@@ -594,6 +611,27 @@ async function doGenerate(k, stage, no, selectOverride) {
       if (stage === "4") body.style_prefix = "电影级质感，8K，超高细节";
     }
     const r = await post("/api/generate", body);
+    if (stage === "1p") {
+      res.plan = r.content;
+      persistHistory();
+      S.stage = "2";
+      renderSteps();
+      renderOutput();
+      toast("分集大纲已更新，可立即生成剧本");
+      return true;
+    }
+    if (stage === "0") {
+      res.stage0 = r.content;
+      markStage(k, stage, "done");
+      S.expanded = {};
+      S.stage = stage;
+      renderSteps();
+      renderEpisodeTabs();
+      renderOutput();
+      persistHistory();
+      toast("导演指令卡已生成，将作为后续所有阶段的全局风格锚点");
+      return true;
+    }
     if (stage === "2") {
       // 合并旧集 + 本次返回（本次可能只重跑部分集）
       const newArr = (r.episodes && r.episodes.length) ? r.episodes : [{ no: 1, content: r.content }];
@@ -646,7 +684,16 @@ $("btnGenerate").addEventListener("click", async () => {
   const k = getCurrent();
   if (!k) { toast("请先解析小说来源", true); return; }
   const stage = S.stage === "score" ? "2" : S.stage;
+  if (stage === "0" && !$("directorTitle").value.trim()) {
+    $("directorTitle").value = k === "text" ? "未命名" : k;
+  }
   await doGenerate(k, stage, S.episode, null);
+});
+
+$("btnReplan").addEventListener("click", async () => {
+  const k = getCurrent();
+  if (!k) { toast("请先解析小说来源", true); return; }
+  await doGenerate(k, "1p", 1, null);
 });
 
 /* ========== 8. 剧本评分 ========== */
@@ -683,6 +730,7 @@ function renderSteps() {
     let done = false;
     if (res) {
       if (st === "score") done = !!res.score;
+      else if (st === "0") done = !!res.stage0;
       else if (st === "1") done = !!res.stage1;
       else done = toEpisodes(res["stage" + st]).some(e => e.content && e.content.trim().length > 0);
     }
@@ -702,6 +750,8 @@ function renderOutput() {
     outputEl().innerHTML = "先在左侧粘贴小说文本或上传文件，解析后点击「生成」。";
     $("scoreSec").style.display = "none";
     $("episodeParams").style.display = "none";
+    $("directorPanel").style.display = "none";
+    $("planBox").style.display = "none";
     $("episodeTabs").style.display = "none";
     $("episodeTabs").innerHTML = "";
     $("episodeBar").style.display = "none";
@@ -715,7 +765,17 @@ function renderOutput() {
   $("cardSub").textContent = "";
   $("btnGenerate").textContent = meta.btn;
   $("btnScore").style.display = stage === "score" || stage === "2" ? "inline-block" : "none";
+  $("directorPanel").style.display = stage === "0" ? "block" : "none";
   renderEpisodeTabs();
+
+  // 分集大纲区：阶段 2 展示当前分集大纲（可手动重新规划），作为剧本生成的中观锚点
+  const planBox = $("planBox");
+  if (stage === "2") {
+    planBox.style.display = "block";
+    $("planOut").innerHTML = res.plan ? renderMarkdown(res.plan) : '<div class="empty" style="padding:8px 0">尚未规划分集大纲。生成剧本时将自动规划并缓存；也可点击「重新规划」先手动生成。</div>';
+  } else {
+    planBox.style.display = "none";
+  }
 
   // 多集视图：正文由折叠分集列表承载，隐藏单集输出区
   const isMulti = (stage === "2" || stage === "3" || stage === "4") && toEpisodes(res["stage" + stage]).length > 1;
@@ -912,10 +972,12 @@ function buildHistoryPayload() {
       chapter_count: f.chapter_count || 0,
       source_text: f.text || "",
       results: {
+        stage0: res.stage0 || null,
         stage1: res.stage1 || null,
         stage2: res.stage2 || null,
         stage3: res.stage3 || null,
         stage4: res.stage4 || null,
+        plan: res.plan || null,
         score: res.score || null
       },
       task: S.tasks[k] || null
@@ -1078,7 +1140,7 @@ async function loadHistoryItem(key) {
     S.results[it.key] = it.stages || {};
     S.tasks[it.key] = it.task || {};
     S.currentKey = it.key;
-    S.stage = (it.stages && it.stages.stage4) ? "4" : (it.stages && it.stages.stage3) ? "3" : (it.stages && it.stages.stage2) ? "2" : (it.stages && it.stages.stage1) ? "1" : "1";
+    S.stage = (it.stages && it.stages.stage4) ? "4" : (it.stages && it.stages.stage3) ? "3" : (it.stages && it.stages.stage2) ? "2" : (it.stages && it.stages.stage1) ? "1" : (it.stages && it.stages.stage0) ? "0" : "1";
     renderInfo();
     applyRecommendedEpisodes(it.chapter_count || 0);
     renderSteps();

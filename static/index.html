@@ -289,11 +289,23 @@ footer{color:var(--muted);font-size:12px;padding:20px 0 8px;text-align:center}
     <div class="sticky-bar">
       <div class="tool-group">
         <div class="steps">
+          <div class="step" data-stage="0"><span class="idx">0</span>导演</div>
           <div class="step" data-stage="1"><span class="idx">1</span>拆解</div>
           <div class="step" data-stage="2"><span class="idx">2</span>剧本</div>
           <div class="step" data-stage="3"><span class="idx">3</span>分镜</div>
           <div class="step" data-stage="4"><span class="idx">4</span>提示词</div>
           <div class="step" data-stage="score"><span class="idx">★</span>评分</div>
+        </div>
+
+        <div class="param-grid" id="directorPanel" style="display:none;border-top:1px solid var(--line);padding-top:10px">
+          <div class="field" style="flex:1 1 200px">
+            <label>作品名</label>
+            <input id="directorTitle" placeholder="用于导演指令卡（默认取来源名）">
+          </div>
+          <div class="field" style="flex:2 1 320px">
+            <label>创作偏好（可选）</label>
+            <input id="directorNotes" placeholder="如：古风权谋、节奏快、反转多、女性向…">
+          </div>
         </div>
 
         <div class="param-grid" id="episodeParams" style="display:none">
@@ -330,6 +342,12 @@ footer{color:var(--muted);font-size:12px;padding:20px 0 8px;text-align:center}
         <div id="progressBox" class="progress-box" style="display:none">
           <div class="progress-track"><div id="progressBar" class="progress-bar"></div></div>
           <div id="progressTip" class="progress-tip"></div>
+        </div>
+        <div id="planBox" class="plan-box" style="display:none">
+          <h4 style="display:inline-block;margin:0 8px 8px 0">分集大纲</h4>
+          <span style="font-size:11px;color:var(--muted)">剧本生成的中观锚点，可重新规划后立即重跑剧本</span>
+          <button id="btnReplan" class="ghost" style="margin:0 0 8px 10px">重新规划</button>
+          <div id="planOut" class="md"></div>
         </div>
         <div id="episodeBar" class="episode-bar" style="display:none">
           <span class="cnt" id="episodeCnt"></span>

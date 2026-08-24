@@ -2,12 +2,14 @@
 AIGC:
     Label: "1"
     ContentProducer: 001191440300708461136T1XGW3
-    ProduceID: 3a1be40a6e81e14c9c5ff75ae80f2488_2a0a9d1a99d811f1a98a525400f8a581
-    ReservedCode1: WSs6zrmDhsMjGicfnNRuyT8MFllk94V6MqUCAfXAz6OZj7A7/I+SL3vA72FHJMsNaWDqcuFnHCSsq6vT7k5hSnG7GEpQPq8DkCQzl0YQSQ86FRruViUuDhkHxw3pqF8UrfEfj4/BncNd5L70EZK+/YYu5CzL+NHKyd92mdF+zmo6vlB5NHxQKwES0Kg=
+    ProduceID: 3a1be40a6e81e14c9c5ff75ae80f2488_238bf2b49c3a11f19467525400287e28
+    ReservedCode1: rCLj7yCFTRwFukWz885Hpfb6V3ma07giZ8o9V1ebek16N/WJEnSpyLflWoYQYcXZJN5Iot2dglMeqIlhzszBRCmrqT3EGt2Vl3PLDcQFyns8jnUH7GNs0GAQiP6znVFBx8f6Od6ASgwm7C4QbGLb2VcDI4Yq6ifdn1t8XoQXBZJx79BZMfgEPHx5roM=
     ContentPropagator: 001191440300708461136T1XGW3
-    PropagateID: 3a1be40a6e81e14c9c5ff75ae80f2488_2a0a9d1a99d811f1a98a525400f8a581
-    ReservedCode2: WSs6zrmDhsMjGicfnNRuyT8MFllk94V6MqUCAfXAz6OZj7A7/I+SL3vA72FHJMsNaWDqcuFnHCSsq6vT7k5hSnG7GEpQPq8DkCQzl0YQSQ86FRruViUuDhkHxw3pqF8UrfEfj4/BncNd5L70EZK+/YYu5CzL+NHKyd92mdF+zmo6vlB5NHxQKwES0Kg=
+    PropagateID: 3a1be40a6e81e14c9c5ff75ae80f2488_238bf2b49c3a11f19467525400287e28
+    ReservedCode2: rCLj7yCFTRwFukWz885Hpfb6V3ma07giZ8o9V1ebek16N/WJEnSpyLflWoYQYcXZJN5Iot2dglMeqIlhzszBRCmrqT3EGt2Vl3PLDcQFyns8jnUH7GNs0GAQiP6znVFBx8f6Od6ASgwm7C4QbGLb2VcDI4Yq6ifdn1t8XoQXBZJx79BZMfgEPHx5roM=
 ---
+
+
 
 
 
@@ -125,4 +127,16 @@ AIGC:
 - （2026-08-17 已解决：阶段1 并发 2 路已实施并通过验证）
 *（内容由AI生成，仅供参考）*
 *（内容由AI生成，仅供参考）*
+*（内容由AI生成，仅供参考）*
+
+
+## 2026-08-20 前后台管理系统改造（G:\FJ 新工程）
+
+- 数据层从 history.json 迁移至 SQLite（data/novel2drama.db），零第三方依赖
+- 新增注册/登录/登出/改密（PBKDF2 密码哈希 + Cookie Session），默认管理员 admin/admin123（请尽快修改）
+- 邀请码注册（后台生成），注册赠送积分，生成/评分按站点设置扣积分（阶段2按集扣费）
+- 历史记录按用户隔离（owner 字段）；删除用户级联清理会话/流水/记录
+- 后台管理页 /admin：用户管理（调积分/封禁/重置密码/删除）、邀请码、积分流水、API Key（服务端默认 Key）、站点设置
+- 未登录可浏览首页，生成与历史需登录；越权访问 admin 返回 403
+- 已知待办：生成接口积分扣费已接入（阶段1/2/3/4/评分），测试 Key 未填时回退服务端默认 Key；上线部署（Cloudflare Tunnel）待做
 *（内容由AI生成，仅供参考）*

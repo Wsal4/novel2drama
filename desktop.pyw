@@ -292,12 +292,9 @@ class DesktopApp:
             messagebox.showerror("启动失败", "无法启动后端服务，请确认 8000 端口未被占用后重试。")
 
     def _admin_login(self):
-        pwd = self.conf.get("password") or DEFAULT_ADMIN["password"]
-        r = api("POST", "/api/admin/login", {"password": pwd})
-        if r.get("ok"):
-            self.login_ok = True
-            return True
-        return False
+        # 后台管理当前不设密码，进入后台即可管理（后续接入账号体系时再收紧）
+        self.login_ok = True
+        return True
 
     # ---------- 工具 ----------
     def _set_running(self, running):
